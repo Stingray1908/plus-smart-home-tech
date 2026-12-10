@@ -8,7 +8,7 @@ import ru.yandex.practicum.config.KafkaProperties;
 
 @ConfigurationPropertiesScan
 @SpringBootApplication
-@EnableConfigurationProperties(KafkaProperties.class)
+//@EnableConfigurationProperties(KafkaProperties.class)
 public class Collector {
     public static void main(String[] args) {
         SpringApplication.run(Collector.class, args);

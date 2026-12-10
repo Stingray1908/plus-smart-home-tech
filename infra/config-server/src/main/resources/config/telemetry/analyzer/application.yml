@@ -4,8 +4,8 @@ spring:
       ddl-auto: none
   datasource:
     url: jdbc:postgresql://localhost:5432/smart_home_db
-    username: postgres
-    password: password
+    username: dbuser
+    password: 12345
   sql:
     init:
       mode: always

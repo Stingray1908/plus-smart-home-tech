@@ -34,3 +34,26 @@ services:
                              --bootstrap-server kafka:29092'"
     init: true
 
+  pg:
+    image: postgres:15-alpine
+    container_name: pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: password
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./docker/init:/docker-entrypoint-initdb.d
+      - pg-data:/var/lib/postgresql/data
+    depends_on:
+      - kafka
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U dbuser -d delivery_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 8
+      start_period: 40s
+
+volumes:
+  pg-data:
+

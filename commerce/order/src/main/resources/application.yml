@@ -13,9 +13,9 @@ spring:
       ddl-auto: update
     show-sql: true
   datasource:
-    url: jdbc:postgresql://localhost:5435/order_db
-    username: postgres
-    password: password
+    url: jdbc:postgresql://localhost:5432/order_db
+    username: dbuser
+    password: 12345
 
 logging:
   level:
