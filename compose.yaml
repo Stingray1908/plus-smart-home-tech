@@ -103,12 +103,29 @@ services:
       - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1"]
-      start_period: 20s
+      start_period: 90s
       interval: 5s
       retries: 5
       timeout: 5s
 
-
+  aggregator:
+    build: ./telemetry/aggregator
+    image: aggregator:1.0.0
+    container_name: aggregator
+    environment:
+      - SERVER_PORT=8080
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+    depends_on:
+      config-server:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1"]
+      start_period: 10s
+      interval: 5s
+      retries: 5
+      timeout: 5s
 
 volumes:
   pg-data:
