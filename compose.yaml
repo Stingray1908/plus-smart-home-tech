@@ -54,6 +54,62 @@ services:
       retries: 8
       start_period: 40s
 
+  discovery-server:
+    build: ./infra/discovery-server
+    image: discovery-server:1.0.0
+    container_name: discovery
+    restart: unless-stopped
+    ports:
+      - "8761:8761"
+    depends_on:
+      kafka-init-topics:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8761/actuator/health | grep -q UP || exit 1"]
+      start_period: 10s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+  config-server:
+    build: ./infra/config-server
+    image: config-server:1.0.0
+    container_name: config-server
+    restart: unless-stopped
+    depends_on:
+      discovery-server:
+        condition: service_healthy
+    environment:
+      - SERVER_PORT=8080
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1"]
+      start_period: 10s
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  gateway:
+    build: ./infra/api-gateway
+    image: gateway:1.0.0
+    container_name: gateway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      config-server:
+        condition: service_healthy
+    environment:
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1"]
+      start_period: 20s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+
+
 volumes:
   pg-data:
 

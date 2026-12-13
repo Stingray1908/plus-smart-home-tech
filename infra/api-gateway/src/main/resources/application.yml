@@ -2,12 +2,18 @@ spring:
   application:
     name: api-gateway
   config:
-    import: "optional:configserver:"
+    import: "configserver:"
   cloud:
     config:
       discovery:
         enabled: true
         service-id: config-server
+    fail-fast: true
+    retry:
+      initial-interval: 2000
+      multiplier: 1.5
+      max-interval: 10000
+      max-attempts: 10
 
 eureka:
   client:
@@ -19,6 +25,5 @@ server:
 
 logging:
   level:
-    ru.yandex.practicum: DEBUG
-    org.springframework.cloud.gateway: DEBUG
-    org.springframework.cloud.loadbalancer: DEBUG
+    ru.yandex.practicum: INFO
+    root: INFO
