@@ -2,12 +2,18 @@ spring:
   application:
     name: payment
   config:
-    import: "optional:configserver:"
+    import: "configserver:"
   cloud:
     config:
       discovery:
         enabled: true
         service-id: config-server
+      fail-fast: true
+      retry:
+        initial-interval: 2000
+        multiplier: 1.5
+        max-interval: 10000
+        max-attempts: 10
   jpa:
     hibernate:
       ddl-auto: update

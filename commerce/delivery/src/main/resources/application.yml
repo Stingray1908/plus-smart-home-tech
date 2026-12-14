@@ -2,20 +2,26 @@ spring:
   application:
     name: delivery
   config:
-    import: "optional:configserver:"
+    import: "configserver:"
   cloud:
     config:
       discovery:
         enabled: true
         service-id: config-server
-  jpa:
-    hibernate:
-      ddl-auto: update
-    show-sql: true
+      fail-fast: true
+      retry:
+        initial-interval: 2000
+        multiplier: 1.5
+        max-interval: 10000
+        max-attempts: 10
   datasource:
     url: jdbc:postgresql://localhost:5432/delivery_db
     username: dbuser
     password: 12345
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
 
 logging:
   level:

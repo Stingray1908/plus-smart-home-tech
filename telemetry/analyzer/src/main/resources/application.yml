@@ -5,19 +5,22 @@ spring:
   application:
     name: analyzer
   config:
-    import: "optional:configserver:"
+    import: "configserver:"
   cloud:
     config:
       discovery:
         enabled: true
         service-id: config-server
+      fail-fast: true
+      retries:
+        initial-interval: 2000
+        multiplier: 1.5
+        max-interval: 10000
+        max-attempts: 10
 
 logging:
   level:
-    ru:
-      yandex:
-        practicum: DEBUG
-    net.devh.grpc.client: DEBUG
+    root: INFO
 
 grpc:
   # server:

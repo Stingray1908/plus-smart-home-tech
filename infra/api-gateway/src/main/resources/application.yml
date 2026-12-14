@@ -8,12 +8,12 @@ spring:
       discovery:
         enabled: true
         service-id: config-server
-    fail-fast: true
-    retry:
-      initial-interval: 2000
-      multiplier: 1.5
-      max-interval: 10000
-      max-attempts: 10
+      fail-fast: true
+      retry:
+        initial-interval: 5000
+        multiplier: 1.5
+        max-interval: 10000
+        max-attempts: 10
 
 eureka:
   client:
@@ -25,5 +25,7 @@ server:
 
 logging:
   level:
+    org.springframework.retry: DEBUG
+    org.springframework.cloud.config.client: DEBUG
     ru.yandex.practicum: INFO
     root: INFO
