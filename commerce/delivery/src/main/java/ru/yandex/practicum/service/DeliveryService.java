@@ -3,6 +3,7 @@ package ru.yandex.practicum.service;
 import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import ru.yandex.practicum.api.OrderServiceApi;
 import ru.yandex.practicum.api.WarehouseServiceApi;
@@ -26,6 +27,9 @@ public class DeliveryService {
     private final DeliveryRepository deliveryRepository;
     private final WarehouseServiceApi warehouseServiceApi;
     private final OrderServiceApi orderServiceApi;
+
+    @Value("${app.base-rate:5.00}")
+    private BigDecimal baseRate;
 
     public DeliveryDto saveDelivery(DeliveryDto dto) {
         UUID orderId = dto.getOrderId();
@@ -215,7 +219,6 @@ public class DeliveryService {
         }
 
         // Все константы сразу в BigDecimal
-        BigDecimal baseRate = new BigDecimal("5.00");
         BigDecimal warehouseMultiplier = isAddress1 ? BigDecimal.ONE : new BigDecimal("2.0");
 
         BigDecimal currentSum = baseRate

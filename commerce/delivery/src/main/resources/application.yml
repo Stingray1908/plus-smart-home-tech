@@ -37,3 +37,6 @@ eureka:
   client:
     serviceUrl:
       defaultZone: http://localhost:8761/eureka/
+
+app:
+  base-rate: 5.00
