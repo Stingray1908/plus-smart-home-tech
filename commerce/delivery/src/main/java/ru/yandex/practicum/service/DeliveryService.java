@@ -105,9 +105,7 @@ public class DeliveryService {
 
         Delivery delivery = findSingleDelivery(orderId);
 
-        if (delivery.getDeliveryState() != DeliveryState.DELIVERED
-                && delivery.getDeliveryState() != DeliveryState.CANCELLED
-                && delivery.getDeliveryState() != DeliveryState.FAILED) {
+        if (!delivery.getDeliveryState().isFinal()) {
             delivery.setDeliveryState(DeliveryState.IN_PROGRESS);
             delivery = deliveryRepository.save(delivery);
             log.info("Доставка заказа {} переведена в IN_PROGRESS", orderId);

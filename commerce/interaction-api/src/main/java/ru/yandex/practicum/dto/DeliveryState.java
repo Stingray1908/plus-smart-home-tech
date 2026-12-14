@@ -5,5 +5,9 @@ public enum DeliveryState {
     IN_PROGRESS,
     DELIVERED,
     FAILED,
-    CANCELLED
+    CANCELLED;
+
+    public boolean isFinal() {
+        return this == DELIVERED || this == CANCELLED || this == FAILED;
+    }
 }
