@@ -10,10 +10,10 @@ spring:
         service-id: config-server
       fail-fast: true
       retry:
-        initial-interval: 2000
+        initial-interval: 1000
         multiplier: 1.5
-        max-interval: 10000
-        max-attempts: 10
+        max-interval: 6000
+        max-attempts: 5
   datasource:
     url: jdbc:postgresql://localhost:5432/delivery_db
     username: dbuser

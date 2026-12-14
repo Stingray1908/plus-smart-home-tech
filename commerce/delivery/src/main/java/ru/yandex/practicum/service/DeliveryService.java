@@ -3,8 +3,10 @@ package ru.yandex.practicum.service;
 import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.hibernate.resource.beans.container.internal.CdiBeanContainerDelayedAccessImpl;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import ru.yandex.practicum.Addresses;
 import ru.yandex.practicum.api.OrderServiceApi;
 import ru.yandex.practicum.api.WarehouseServiceApi;
 import ru.yandex.practicum.dto.*;
@@ -28,8 +30,12 @@ public class DeliveryService {
     private final WarehouseServiceApi warehouseServiceApi;
     private final OrderServiceApi orderServiceApi;
 
-    @Value("${app.base-rate:5.00}")
-    private BigDecimal baseRate;
+    private static final BigDecimal BASE_RATE = new BigDecimal("5.00");
+    private static final BigDecimal FRAGILE_MULTIPLIER = new BigDecimal("1.20");
+    private static final BigDecimal WEIGHT_RATE_PER_KG = new BigDecimal("0.30");
+    private static final BigDecimal VOLUME_RATE_PER_CUBIC_METER = new BigDecimal("0.20");
+    private static final BigDecimal DIFFERENT_STREET_MULTIPLIER = new BigDecimal("1.20");
+
 
     public DeliveryDto saveDelivery(DeliveryDto dto) {
         UUID orderId = dto.getOrderId();
@@ -66,10 +72,7 @@ public class DeliveryService {
             throw new IllegalArgumentException("orderId обязателен");
         }
 
-        List<Delivery> deliveries = deliveryRepository.findByOrderId(orderId);
-        if (deliveries == null || deliveries.isEmpty()) {
-            throw new NoDeliveryFoundException("Доставка для заказа не найдена: " + orderId, 404);
-        }
+        List<Delivery> deliveries = findByOrder(orderId);
 
         Delivery delivery = deliveries.getFirst();
         if (delivery.getDeliveryState() == DeliveryState.DELIVERED) {
@@ -97,10 +100,7 @@ public class DeliveryService {
             throw new IllegalArgumentException("orderId обязателен");
         }
 
-        List<Delivery> deliveries = deliveryRepository.findByOrderId(orderId);
-        if (deliveries == null || deliveries.isEmpty()) {
-            throw new NoDeliveryFoundException("Доставка для заказа не найдена: " + orderId, 404);
-        }
+        List<Delivery> deliveries = findByOrder(orderId);
 
         Delivery delivery = deliveries.getFirst();
         if (delivery.getDeliveryState() == DeliveryState.FAILED) {
@@ -128,20 +128,17 @@ public class DeliveryService {
             throw new IllegalArgumentException("orderId обязателен");
         }
 
-        List<Delivery> deliveries = deliveryRepository.findByOrderId(orderId);
-        if (deliveries == null || deliveries.isEmpty()) {
-            throw new NoDeliveryFoundException("Доставка для заказа не найдена: " + orderId, 404);
-        }
+        List<Delivery> deliveries = findByOrder(orderId);
 
         Delivery delivery = deliveries.getFirst();
-        boolean deliveryUpdated = false;
 
-        if (!(delivery.getDeliveryState() == DeliveryState.DELIVERED
-                || delivery.getDeliveryState() == DeliveryState.CANCELLED
-                || delivery.getDeliveryState() == DeliveryState.FAILED)) {
+        if (delivery.getDeliveryState() != DeliveryState.DELIVERED
+                && delivery.getDeliveryState() != DeliveryState.CANCELLED
+                && delivery.getDeliveryState() != DeliveryState.FAILED) {
             delivery.setDeliveryState(DeliveryState.IN_PROGRESS);
+
             delivery = deliveryRepository.save(delivery);
-            deliveryUpdated = true;
+
             log.info("Доставка заказа {} переведена в IN_PROGRESS", orderId);
         } else {
             log.warn("Доставка уже в финальном статусе {}, доставка не обновляется, но продолжаем по цепочке",
@@ -173,28 +170,8 @@ public class DeliveryService {
             throw new IllegalArgumentException("orderId обязателен для расчёта стоимости");
         }
 
-        List<Delivery> deliveries = deliveryRepository.findByOrderId(orderDto.getOrderId());
-        if (deliveries == null || deliveries.isEmpty()) {
-            log.warn("Не найдена доставка для заказа {}", orderDto.getOrderId());
-            throw new NotEnoughInfoInOrderToCalculateException(
-                    "Доставка для заказа не найдена",
-                    "Не удалось рассчитать стоимость: для заказа не создана доставка",
-                    404,
-                    null
-            );
-        }
-
-        if (deliveries.size() > 1) {
-            String deliveryIds = deliveries.stream()
-                    .map(Delivery::getId)
-                    .map(UUID::toString)
-                    .collect(Collectors.joining(", "));
-            log.error("Обнаружено {} доставок для заказа {}: {}. Ожидается ровно одна.",
-                    deliveries.size(), orderDto.getOrderId(), deliveryIds);
-            throw new IllegalStateException(
-                    "Для заказа " + orderDto.getOrderId() + " найдено более одной доставки: " + deliveryIds
-            );
-        }
+        List<Delivery> deliveries = findByOrder(orderDto.getOrderId());
+        checkDeliveriesSize(deliveries, orderDto.getOrderId());
 
         Delivery delivery = deliveries.getFirst();
         log.debug("Найдена доставка ID: {} для заказа ID: {}", delivery.getId(), orderDto.getOrderId());
@@ -203,85 +180,93 @@ public class DeliveryService {
         String fromStreet = delivery.getFromStreet();
         String toStreet = delivery.getToStreet();
 
-        if (warehouseLocation == null) {
-            log.error("В доставке ID={} не указан адрес склада (fromCity). Невозможно рассчитать стоимость.", delivery.getId());
-            throw new IllegalStateException("Адрес склада не указан в данных доставки");
-        }
+        Addresses address = Addresses.getAddress(warehouseLocation);
+        BigDecimal warehouseMultiplier = (address == Addresses.ADDRESS_1) ? BigDecimal.ONE : BigDecimal.TWO;
 
-        boolean isAddress1 = "ADDRESS_1".equals(warehouseLocation);
-        boolean isAddress2 = "ADDRESS_2".equals(warehouseLocation);
-
-        if (!isAddress1 && !isAddress2) {
-            throw new IllegalArgumentException(
-                    "Неизвестный адрес склада в записи доставки: '" + warehouseLocation +
-                            "'. Ожидалось ADDRESS_1 или ADDRESS_2. Проверьте данные доставки."
-            );
-        }
-
-        // Все константы сразу в BigDecimal
-        BigDecimal warehouseMultiplier = isAddress1 ? BigDecimal.ONE : new BigDecimal("2.0");
-
-        BigDecimal currentSum = baseRate
-                .add(baseRate.multiply(warehouseMultiplier));
-
+        BigDecimal currentSum = BASE_RATE
+                .add(BASE_RATE.multiply(warehouseMultiplier));
         log.debug("Коэффициент склада ({}): множитель {}, итог {}", warehouseLocation, warehouseMultiplier, currentSum);
 
         boolean isFragile = Boolean.TRUE.equals(orderDto.getFragile());
         if (isFragile) {
-            // +20%
-            BigDecimal fragileMultiplier = new BigDecimal("1.20");
-            currentSum = currentSum.multiply(fragileMultiplier);
+            currentSum = currentSum.multiply(FRAGILE_MULTIPLIER);
         }
         log.debug("Учёт хрупкости ({}): итог {}", isFragile, currentSum);
 
-        double weightDouble = (orderDto.getDeliveryWeight() != null) ? orderDto.getDeliveryWeight() : 0.0;
+        double weightDouble = orderDto.getDeliveryWeight();
         BigDecimal weight = BigDecimal.valueOf(weightDouble);
-        BigDecimal weightCost = weight.multiply(new BigDecimal("0.30"));
+        BigDecimal weightCost = weight.multiply(WEIGHT_RATE_PER_KG);
         currentSum = currentSum.add(weightCost);
         log.debug("Учёт веса ({} кг): стоимость {}, итог {}", weight, weightCost, currentSum);
 
-        double volumeDouble = (orderDto.getDeliveryVolume() != null) ? orderDto.getDeliveryVolume() : 0.0;
+        double volumeDouble = orderDto.getDeliveryVolume();
         BigDecimal volume = BigDecimal.valueOf(volumeDouble);
-        BigDecimal volumeCost = volume.multiply(new BigDecimal("0.20"));
+        BigDecimal volumeCost = volume.multiply(VOLUME_RATE_PER_CUBIC_METER);
         currentSum = currentSum.add(volumeCost);
         log.debug("Учёт объёма ({} м³): стоимость {}, итог {}", volume, volumeCost, currentSum);
 
         if (fromStreet != null && toStreet != null) {
             if (!fromStreet.equalsIgnoreCase(toStreet)) {
                 log.debug("Улицы разные (Склад: {}, Клиент: {}). Добавляем коэффициент.", fromStreet, toStreet);
-                // +20% за разные улицы
-                currentSum = currentSum.multiply(new BigDecimal("1.20"));
+
+                currentSum = currentSum.multiply(DIFFERENT_STREET_MULTIPLIER);
             } else {
                 log.debug("Улицы совпадают ({}). Коэффициент не применяется.", fromStreet);
             }
         } else {
             log.warn("Одна из улиц не заполнена (Склад: '{}', Клиент: '{}'). Применяем коэффициент за дальнюю доставку.",
                     fromStreet, toStreet);
-            // +20% если улицы не указаны
-            currentSum = currentSum.multiply(new BigDecimal("1.20"));
+
+            currentSum = currentSum.multiply(DIFFERENT_STREET_MULTIPLIER);
         }
 
-        // Округление до 2 знаков после запятой (HALF_UP — стандартное банковское)
         log.info("Расчёт стоимости доставки для заказа {} завершён. Итоговая стоимость: {}", orderDto.getOrderId(), currentSum);
-
         return currentSum;
     }
 
+    private List<Delivery> findByOrder (UUID uuid) {
+        List<Delivery> deliveries = deliveryRepository.findByOrderId(uuid);
+        if (deliveries.isEmpty()) {
+            log.warn("Не найдена доставка для заказа {}", uuid);
+            throw new NotEnoughInfoInOrderToCalculateException(
+                    "Доставка для заказа не найдена",
+                    "Не удалось рассчитать стоимость: для заказа не создана доставка",
+                    404,
+                    null
+            );
+        }
+        return deliveries;
+    }
 
-    private void fillAddress(Delivery entity, AddressDto addr, boolean isFrom) {
-        if (addr == null) return;
+    private void checkDeliveriesSize(List<Delivery> deliveries, UUID uuid ) {
+        if (deliveries.size() > 1) {
+            String deliveryIds = deliveries.stream()
+                    .map(Delivery::getId)
+                    .map(UUID::toString)
+                    .collect(Collectors.joining(", "));
+            log.error("Обнаружено {} доставок для заказа {}: {}. Ожидается ровно одна.",
+                    deliveries.size(), uuid, deliveryIds);
+            throw new IllegalStateException(
+                    "Для заказа " + uuid + " найдено более одной доставки: " + deliveryIds
+            );
+        }
+    }
+
+
+    private void fillAddress(Delivery entity, AddressDto address, boolean isFrom) {
+        if (address == null) return;
         if (isFrom) {
-            entity.setFromCountry(addr.getCountry());
-            entity.setFromCity(addr.getCity());
-            entity.setFromStreet(addr.getStreet());
-            entity.setFromHouse(addr.getHouse());
-            entity.setFromFlat(addr.getFlat());
+            entity.setFromCountry(address.getCountry());
+            entity.setFromCity(address.getCity());
+            entity.setFromStreet(address.getStreet());
+            entity.setFromHouse(address.getHouse());
+            entity.setFromFlat(address.getFlat());
         } else {
-            entity.setToCountry(addr.getCountry());
-            entity.setToCity(addr.getCity());
-            entity.setToStreet(addr.getStreet());
-            entity.setToHouse(addr.getHouse());
-            entity.setToFlat(addr.getFlat());
+            entity.setToCountry(address.getCountry());
+            entity.setToCity(address.getCity());
+            entity.setToStreet(address.getStreet());
+            entity.setToHouse(address.getHouse());
+            entity.setToFlat(address.getFlat());
         }
     }
 

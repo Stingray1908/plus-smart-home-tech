@@ -85,6 +85,8 @@ services:
     environment:
       - SERVER_PORT=9090
       - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - EUREKA_INSTANCE_PREFER_IP=false
+      - EUREKA_INSTANCE_HOSTNAME=localhost
     healthcheck:
       test: [ "CMD-SHELL", "curl -f http://localhost:9090/actuator/health | grep -q UP || exit 1" ]
       start_period: 10s
@@ -107,6 +109,8 @@ services:
       pg:
         condition: service_healthy
     environment:
+      - SPRING_CLOUD_CONFIG_URI=http://config-server:9090/
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
       - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
     healthcheck:
       test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1" ]
