@@ -21,4 +21,4 @@ eureka:
       defaultZone: http://localhost:8761/eureka/
 
 server:
-  port: 0
+  port: 8888
