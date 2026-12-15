@@ -1,4 +1,4 @@
-package ru.yandex.practicum.mapper;
+package ru.yandex.practicum;
 
 import org.springframework.stereotype.Component;
 import ru.yandex.practicum.dto.OrderDto;
@@ -36,7 +36,7 @@ public class OrderMapper {
 
     /** Группировка позиций по id заказа. */
     public Map<UUID, List<OrderItem>> groupByOrder(List<OrderItem> items) {
-        return items.stream().collect(Collectors.groupingBy(OrderItem::getOrder));
+        return items.stream().collect(Collectors.groupingBy(o -> o.getOrder().getId()));
     }
 
     /** Полный OrderDto по заказу и его позициям (замена buildOrderDto и buildOrderDtoForPayment). */
