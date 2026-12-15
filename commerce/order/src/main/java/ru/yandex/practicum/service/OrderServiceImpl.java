@@ -17,14 +17,17 @@ import ru.yandex.practicum.api.WarehouseServiceApi;
 import ru.yandex.practicum.dto.*;
 import ru.yandex.practicum.entity.Order;
 import ru.yandex.practicum.entity.OrderItem;
-
-import ru.yandex.practicum.exception.*;
+import ru.yandex.practicum.exception.NoOrderFoundException;
+import ru.yandex.practicum.exception.NotAuthorizedUserException;
+import ru.yandex.practicum.exception.NotEnoughInfoInOrderToCalculateException;
 import ru.yandex.practicum.repository.OrderItemRepository;
 import ru.yandex.practicum.repository.OrderRepository;
 
 import java.math.BigDecimal;
-import java.util.*;
-import java.util.stream.Collectors;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -37,6 +40,7 @@ public class OrderServiceImpl implements OrderService {
     private final CartServiceApi cartServiceApi;
     private final DeliveryServiceApi deliveryServiceApi;
     private final OrderStatusService statusService;
+    private final OrderReturnService orderReturnService;
     private final PaymentHandler paymentHandler;
     private final OrderCreator orderCreator;
     private final OrderMapper orderMapper;
@@ -97,82 +101,12 @@ public class OrderServiceImpl implements OrderService {
     }
 
     /**
-     * Возврат товара.
+     * Возврат товара — делегируем в OrderReturnService.
      */
+    @Override
     @Transactional
     public OrderDto returnOrder(ProductReturnRequest request) {
-        UUID orderId = request.getOrderId();
-        Map<UUID, Long> productsToReturn = request.getProducts();
-
-        if (productsToReturn == null || productsToReturn.isEmpty()) {
-            throw new IllegalArgumentException("Список возвращаемых товаров не может быть пустым");
-        }
-
-        Order order = findOrderOrFail(orderId);
-        OrderStatus currentState = order.getState();
-
-        if (!currentState.canReturn()) {
-            throw new IllegalStateException("Возврат невозможен для заказа со статусом: " + currentState);
-        }
-
-        List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
-        Map<UUID, OrderItem> itemMap = items.stream()
-                .collect(Collectors.toMap(OrderItem::getProductId, i -> i));
-
-        BigDecimal newProductPrice = BigDecimal.ZERO;
-        Map<UUID, Long> finalProductsToReturnToWarehouse = new HashMap<>();
-
-        for (var entry : productsToReturn.entrySet()) {
-            UUID productId = entry.getKey();
-            Long returnQty = entry.getValue();
-
-            if (returnQty <= 0) continue;
-
-            OrderItem item = itemMap.get(productId);
-            if (item == null) {
-                throw new IllegalArgumentException("Товар с ID " + productId + " отсутствует в заказе");
-            }
-            if (returnQty > item.getQuantity()) {
-                throw new IllegalArgumentException(
-                        "Нельзя вернуть " + returnQty + " шт. товара " + productId +
-                                ", в заказе только " + item.getQuantity() + " шт."
-                );
-            }
-
-            item.setQuantity(item.getQuantity() - returnQty);
-            newProductPrice = newProductPrice
-                    .add(item.getPriceAtMoment()
-                            .multiply(new BigDecimal(item.getQuantity())));
-
-            if (currentState != OrderStatus.ASSEMBLY_FAILED) {
-                finalProductsToReturnToWarehouse.put(productId, returnQty);
-            }
-        }
-
-        if (!finalProductsToReturnToWarehouse.isEmpty()) {
-            log.info("Отправляем возврат товаров на склад для заказа {}", orderId);
-            warehouseServiceApi.returnProducts(finalProductsToReturnToWarehouse);
-        } else {
-            log.info("Склад не вызывается: статус ASSEMBLY_FAILED или товаров для возврата нет");
-        }
-
-        order.setProductPrice(newProductPrice);
-        order.setTotalPrice(newProductPrice.add(order.getDeliveryPrice()));
-
-        boolean allItemsReturned = items.stream().allMatch(i -> i.getQuantity() == 0);
-
-        if (allItemsReturned) {
-            statusService.transitionTo(order, OrderStatus.CANCELED);
-            log.info("Все товары возвращены, переводим заказ {} в CANCELED", orderId);
-        } else {
-            statusService.transitionTo(order, OrderStatus.PRODUCT_RETURNED);
-            log.info("Частичный возврат для заказа {}, статус PRODUCT_RETURNED", orderId);
-        }
-
-        orderRepository.save(order);
-        orderItemRepository.saveAll(items);
-
-        return orderMapper.toDto(order, items);
+        return orderReturnService.process(request);
     }
 
     /**
@@ -402,5 +336,5 @@ public class OrderServiceImpl implements OrderService {
             );
         }
     }
-    
+
 }

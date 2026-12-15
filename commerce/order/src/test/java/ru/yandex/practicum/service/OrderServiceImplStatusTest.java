@@ -181,80 +181,8 @@ class OrderServiceImplStatusTest {
         return ALL_STATUSES.stream().filter(OrderStatus::canReturn).toList();
     }
 
-    @ParameterizedTest
-    @MethodSource("returnableStatuses")
-    @DisplayName("returnOrder: частичный возврат -> PRODUCT_RETURNED")
-    void returnOrder_partial(OrderStatus initial) {
-        Order order = order(initial);
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
-        when(orderItemRepository.findByOrderId(ORDER_ID)).thenReturn(items());
-        stubTransitionTo(order, OrderStatus.PRODUCT_RETURNED);
-
-        service.returnOrder(new ProductReturnRequest(ORDER_ID, Map.of(PRODUCT_A, 2L)));
-
-        assertThat(order.getState()).isEqualTo(OrderStatus.PRODUCT_RETURNED);
-        if (initial == OrderStatus.ASSEMBLY_FAILED) {
-            verifyNoInteractions(warehouseServiceApi);
-        } else {
-            verify(warehouseServiceApi).returnProducts(anyMap());
-        }
-        verify(statusService).transitionTo(order, OrderStatus.PRODUCT_RETURNED);
-        verify(orderRepository, atLeastOnce()).save(order);
-    }
-
-    @ParameterizedTest
-    @MethodSource("returnableStatuses")
-    @DisplayName("returnOrder: полный возврат -> CANCELED")
-    void returnOrder_full(OrderStatus initial) {
-        Order order = order(initial);
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
-        when(orderItemRepository.findByOrderId(ORDER_ID)).thenReturn(items());
-        stubTransitionTo(order, OrderStatus.CANCELED);
-
-        service.returnOrder(new ProductReturnRequest(ORDER_ID, Map.of(PRODUCT_A, 5L)));
-
-        assertThat(order.getState()).isEqualTo(OrderStatus.CANCELED);
-        if (initial == OrderStatus.ASSEMBLY_FAILED) {
-            verifyNoInteractions(warehouseServiceApi);
-        } else {
-            verify(warehouseServiceApi).returnProducts(anyMap());
-        }
-        verify(statusService).transitionTo(order, OrderStatus.CANCELED);
-        verify(orderRepository, atLeastOnce()).save(order);
-    }
-
     static List<OrderStatus> notReturnableStatuses() {
         return ALL_STATUSES.stream().filter(s -> !s.canReturn()).toList();
-    }
-
-    @ParameterizedTest
-    @MethodSource("notReturnableStatuses")
-    @DisplayName("returnOrder: из статуса без canReturn -> IllegalStateException, статус не меняется")
-    void returnOrder_notReturnableStatus(OrderStatus initial) {
-        Order order = order(initial);
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
-
-        assertThatThrownBy(() -> service.returnOrder(new ProductReturnRequest(ORDER_ID, Map.of(PRODUCT_A, 1L))))
-                .isInstanceOf(IllegalStateException.class);
-
-        assertThat(order.getState()).isEqualTo(initial);
-        verifyNoInteractions(warehouseServiceApi);
-        verify(orderRepository, never()).save(any());
-    }
-
-    @Test
-    @DisplayName("returnOrder: вернуть больше, чем есть -> IllegalArgumentException, статус не меняется")
-    void returnOrder_tooMany() {
-        Order order = order(OrderStatus.ON_PAYMENT);
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
-        when(orderItemRepository.findByOrderId(ORDER_ID)).thenReturn(items());
-
-        assertThatThrownBy(() -> service.returnOrder(new ProductReturnRequest(ORDER_ID, Map.of(PRODUCT_A, 10L))))
-                .isInstanceOf(IllegalArgumentException.class);
-
-        assertThat(order.getState()).isEqualTo(OrderStatus.ON_PAYMENT);
-        verify(warehouseServiceApi, never()).returnProducts(anyMap());
-        verify(orderRepository, never()).save(any());
     }
 
     // ---------------- calculateDelivery ----------------
