@@ -16,31 +16,35 @@ public class OrderStatusService {
 
     private final OrderRepository orderRepository;
 
+    /**
+     * Переход статуса по id: загружает заказ и делегирует переходу по сущности.
+     * Удобен, когда вызывающий код не держит Order в руках.
+     */
     @Transactional
     public void transitionTo(UUID orderId, OrderStatus newStatus) {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new NoOrderFoundException("Заказ не найден: " + orderId, 404));
+        transitionTo(order, newStatus);
+    }
 
-        if (!isValidTransition(order.getState(), newStatus)) {
+    /**
+     * Переход статуса для уже загруженной сущности: валидация по правилам енама + присвоение.
+     * Внутри внешней транзакции обновляет тот же managed-объект.
+     */
+    @Transactional
+    public void transitionTo(Order order, OrderStatus newStatus) {
+        if (order == null) {
+            throw new IllegalArgumentException("Заказ не найден: сущность Order не задана");
+        }
+
+        OrderStatus current = order.getState();
+        if (!current.canTransitionTo(newStatus)) {
             throw new IllegalStateException(
-                    "Недопустимый переход статуса: из " + order.getState() + " в " + newStatus
+                    "Недопустимый переход статуса: из " + current + " в " + newStatus
             );
         }
 
         order.setState(newStatus);
-    }
-
-    private boolean isValidTransition(OrderStatus current, OrderStatus next) {
-        if (current == OrderStatus.CANCELED || current == OrderStatus.COMPLETED) {
-            return false;
-        }
-
-        return switch (current) {
-            case NEW -> next == OrderStatus.ASSEMBLED || next == OrderStatus.PAYMENT_FAILED;
-            case ASSEMBLED -> next == OrderStatus.ON_DELIVERY || next == OrderStatus.ASSEMBLY_FAILED;
-            case ON_DELIVERY -> next == OrderStatus.COMPLETED || next == OrderStatus.DELIVERY_FAILED;
-            case PAID -> next == OrderStatus.ASSEMBLED;
-            default -> false;
-        };
+        orderRepository.save(order);
     }
 }

@@ -56,8 +56,8 @@ public class OrderServiceImpl implements OrderService {
         PaymentDto paymentDto = paymentHandler.createPayment(requestDto);
 
         order.setPaymentId(paymentDto.getPaymentId());
-        order.setState(OrderStatus.ON_PAYMENT);
-        // save будет вызван в конце транзакции
+        statusService.transitionTo(order, OrderStatus.ON_PAYMENT);
+        // сохранение произойдёт в конце транзакции
 
         return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
     }
@@ -244,10 +244,10 @@ public class OrderServiceImpl implements OrderService {
         boolean allItemsReturned = items.stream().allMatch(i -> i.getQuantity() == 0);
 
         if (allItemsReturned) {
-            order.setState(OrderStatus.CANCELED);
+            statusService.transitionTo(order, OrderStatus.CANCELED);
             log.info("Все товары возвращены, переводим заказ {} в CANCELED", orderId);
         } else {
-            order.setState(OrderStatus.PRODUCT_RETURNED);
+            statusService.transitionTo(order, OrderStatus.PRODUCT_RETURNED);
             log.info("Частичный возврат для заказа {}, статус PRODUCT_RETURNED", orderId);
         }
 
@@ -349,8 +349,7 @@ public class OrderServiceImpl implements OrderService {
         order.setDeliveryVolume(booked.getDeliveryVolume());
         order.setFragile(booked.isFragile());
 
-        order.setState(OrderStatus.ASSEMBLED);
-        orderRepository.save(order);
+        statusService.transitionTo(order, OrderStatus.ASSEMBLED);
 
         log.info("Заказ {} собран: вес={}, объём={}, хрупкий={}",
                 order.getId(), order.getDeliveryWeight(), order.getDeliveryVolume(), order.getFragile());
@@ -370,8 +369,7 @@ public class OrderServiceImpl implements OrderService {
         }
 
         if (order.getState().equals(OrderStatus.NEW)) {
-            order.setState(OrderStatus.ASSEMBLY_FAILED);
-            orderRepository.save(order);
+            statusService.transitionTo(order, OrderStatus.ASSEMBLY_FAILED);
             log.info("Заказ {} переведён в ASSEMBLY_FAILED (статус был NEW, брони не было)", orderId);
             return orderMapper.toDto(order, List.of());
         }
@@ -392,11 +390,10 @@ public class OrderServiceImpl implements OrderService {
             log.warn("В заказе {} нет позиций, хотя статус ASSEMBLED", orderId);
         }
 
-        order.setState(OrderStatus.ASSEMBLY_FAILED);
         order.setDeliveryWeight(0.0);
         order.setDeliveryVolume(0.0);
         order.setFragile(false);
-        orderRepository.save(order);
+        statusService.transitionTo(order, OrderStatus.ASSEMBLY_FAILED);
         log.info("Сборка заказа {} отменена, статус: ASSEMBLY_FAILED", order.getId());
 
         return orderMapper.toDto(order, items);
@@ -417,8 +414,7 @@ public class OrderServiceImpl implements OrderService {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new NoOrderFoundException("Заказ не найден для обновления статуса", 404));
 
-        order.setState(OrderStatus.PAID);
-        orderRepository.save(order);
+        statusService.transitionTo(order, OrderStatus.PAID);
         log.info("Заказ {} помечен как оплаченный, статус: {}", orderId, order.getState());
 
         return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
@@ -429,8 +425,7 @@ public class OrderServiceImpl implements OrderService {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new NoOrderFoundException("Заказ не найден для обновления статуса", 404));
 
-        order.setState(OrderStatus.NEW);
-        orderRepository.save(order);
+        statusService.transitionTo(order, OrderStatus.NEW);
         log.info("Заказ {} помечен как ошибка оплаты, статус: {}", orderId, order.getState());
 
         return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
@@ -438,17 +433,8 @@ public class OrderServiceImpl implements OrderService {
 
     @Transactional
     public OrderDto markCompleted(UUID orderId) {
-        Order order = orderRepository.findById(orderId)
-                .orElseThrow(() -> new NoOrderFoundException("Заказ не найден: " + orderId, 404));
-
-        statusService.transitionTo(orderId, OrderStatus.COMPLETED);
-
-        List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
-        Map<UUID, List<OrderItem>> itemsByOrder = orderMapper.groupByOrder(items);
-
-        log.info("Заказ {} помечен как завершённый (COMPLETED)", orderId);
-
-        return orderMapper.toDto(order, itemsByOrder);
+        return markOrderStatus(orderId, OrderStatus.COMPLETED,
+                "Заказ {} помечен как завершённый (COMPLETED)");
     }
 
     // ------------------------------------------------------------------
@@ -463,7 +449,7 @@ public class OrderServiceImpl implements OrderService {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new NoOrderFoundException("Заказ не найден: " + orderId, 404));
 
-        statusService.transitionTo(orderId, targetStatus);
+        statusService.transitionTo(order, targetStatus);
 
         List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
         Map<UUID, List<OrderItem>> itemsByOrder = orderMapper.groupByOrder(items);

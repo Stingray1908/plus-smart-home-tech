@@ -43,8 +43,9 @@ import static org.mockito.Mockito.*;
 /**
  * Фиксирует бизнес-логику статусов OrderService:
  * после вызова метода заказ должен оказаться именно в том статусе,
- * который сейчас выставляет сервис (или остаться прежним при ошибке).
- * Проверки вызовов репозитория/feign — только на наличие, порядок не важен.
+ * который выставляет OrderStatusService (или остаться прежним при ошибке).
+ * Мок OrderStatusService имитирует контракт реального сервиса:
+ * transitionTo(Order, OrderStatus) выставляет статус и сохраняет заказ.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -113,12 +114,14 @@ class OrderServiceImplStatusTest {
                 .build();
     }
 
-    /** Имитация контракта реального OrderStatusService: transitionTo выставляет статус. */
+    /** Имитация контракта реального OrderStatusService: entity-перегрузка выставляет статус и сохраняет заказ. */
     private void stubTransitionTo(Order order, OrderStatus target) {
         doAnswer(inv -> {
-            order.setState(target);
+            Order o = inv.getArgument(0, Order.class);
+            o.setState(target);
+            orderRepository.save(o);
             return null;
-        }).when(statusService).transitionTo(ORDER_ID, target);
+        }).when(statusService).transitionTo(any(Order.class), eq(target));
     }
 
     // ---------------- payOrder ----------------
@@ -132,12 +135,14 @@ class OrderServiceImplStatusTest {
         when(orderMapper.toPaymentRequest(eq(order), anyMap())).thenReturn(new OrderDto());
         when(paymentHandler.createPayment(any(OrderDto.class))).thenReturn(
                 PaymentDto.builder().paymentId(PAYMENT_ID).totalPayment(new BigDecimal("600")).build());
+        stubTransitionTo(order, OrderStatus.ON_PAYMENT);
 
         service.payOrder(ORDER_ID);
 
         assertThat(order.getState()).isEqualTo(OrderStatus.ON_PAYMENT);
         assertThat(order.getPaymentId()).isEqualTo(PAYMENT_ID);
 
+        verify(statusService).transitionTo(order, OrderStatus.ON_PAYMENT);
         verify(orderItemRepository, atLeastOnce()).findByOrderId(ORDER_ID);
         verify(paymentHandler).createPayment(any(OrderDto.class));
     }
@@ -239,6 +244,7 @@ class OrderServiceImplStatusTest {
         Order order = order(initial);
         when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
         when(orderItemRepository.findByOrderId(ORDER_ID)).thenReturn(items());
+        stubTransitionTo(order, OrderStatus.PRODUCT_RETURNED);
 
         service.returnOrder(new ProductReturnRequest(ORDER_ID, Map.of(PRODUCT_A, 2L)));
 
@@ -248,6 +254,7 @@ class OrderServiceImplStatusTest {
         } else {
             verify(warehouseServiceApi).returnProducts(anyMap());
         }
+        verify(statusService).transitionTo(order, OrderStatus.PRODUCT_RETURNED);
         verify(orderRepository, atLeastOnce()).save(order);
     }
 
@@ -258,6 +265,7 @@ class OrderServiceImplStatusTest {
         Order order = order(initial);
         when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
         when(orderItemRepository.findByOrderId(ORDER_ID)).thenReturn(items());
+        stubTransitionTo(order, OrderStatus.CANCELED);
 
         service.returnOrder(new ProductReturnRequest(ORDER_ID, Map.of(PRODUCT_A, 5L)));
 
@@ -267,6 +275,7 @@ class OrderServiceImplStatusTest {
         } else {
             verify(warehouseServiceApi).returnProducts(anyMap());
         }
+        verify(statusService).transitionTo(order, OrderStatus.CANCELED);
         verify(orderRepository, atLeastOnce()).save(order);
     }
 
@@ -390,10 +399,12 @@ class OrderServiceImplStatusTest {
         when(warehouseServiceApi.assembleOrder(any(AssemblyProductsForOrderRequest.class)))
                 .thenReturn(ResponseEntity.ok(
                         BookedProductsDto.builder().deliveryWeight(15.5).deliveryVolume(3.0).fragile(true).build()));
+        stubTransitionTo(order, OrderStatus.ASSEMBLED);
 
         service.markAssembled(ORDER_ID);
 
         assertThat(order.getState()).isEqualTo(OrderStatus.ASSEMBLED);
+        verify(statusService).transitionTo(order, OrderStatus.ASSEMBLED);
         verify(warehouseServiceApi).assembleOrder(any(AssemblyProductsForOrderRequest.class));
         verify(orderRepository, atLeastOnce()).save(order);
     }
@@ -424,10 +435,12 @@ class OrderServiceImplStatusTest {
     void markAssemblyFailed_fromNew() {
         Order order = order(OrderStatus.NEW);
         when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        stubTransitionTo(order, OrderStatus.ASSEMBLY_FAILED);
 
         service.markAssemblyFailed(ORDER_ID);
 
         assertThat(order.getState()).isEqualTo(OrderStatus.ASSEMBLY_FAILED);
+        verify(statusService).transitionTo(order, OrderStatus.ASSEMBLY_FAILED);
         verifyNoInteractions(warehouseServiceApi, orderItemRepository);
         verify(orderRepository, atLeastOnce()).save(order);
     }
@@ -439,10 +452,12 @@ class OrderServiceImplStatusTest {
         when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
         when(orderItemRepository.findByOrderId(ORDER_ID)).thenReturn(items());
         when(orderMapper.toProductsMap(anyList())).thenReturn(Map.of(PRODUCT_A, 5L));
+        stubTransitionTo(order, OrderStatus.ASSEMBLY_FAILED);
 
         service.markAssemblyFailed(ORDER_ID);
 
         assertThat(order.getState()).isEqualTo(OrderStatus.ASSEMBLY_FAILED);
+        verify(statusService).transitionTo(order, OrderStatus.ASSEMBLY_FAILED);
         verify(warehouseServiceApi).returnProducts(anyMap());
         verify(orderRepository, atLeastOnce()).save(order);
     }
@@ -495,7 +510,7 @@ class OrderServiceImplStatusTest {
 
         service.markDelivered(ORDER_ID);
 
-        verify(statusService).transitionTo(ORDER_ID, OrderStatus.DELIVERED);
+        verify(statusService).transitionTo(order, OrderStatus.DELIVERED);
         assertThat(order.getState()).isEqualTo(OrderStatus.DELIVERED);
     }
 
@@ -508,7 +523,7 @@ class OrderServiceImplStatusTest {
 
         service.markDeliveryFailed(ORDER_ID);
 
-        verify(statusService).transitionTo(ORDER_ID, OrderStatus.DELIVERY_FAILED);
+        verify(statusService).transitionTo(order, OrderStatus.DELIVERY_FAILED);
         assertThat(order.getState()).isEqualTo(OrderStatus.DELIVERY_FAILED);
     }
 
@@ -521,38 +536,40 @@ class OrderServiceImplStatusTest {
 
         service.markCompleted(ORDER_ID);
 
-        verify(statusService).transitionTo(ORDER_ID, OrderStatus.COMPLETED);
+        verify(statusService).transitionTo(order, OrderStatus.COMPLETED);
         assertThat(order.getState()).isEqualTo(OrderStatus.COMPLETED);
     }
 
-    // ---------------- оплата: прямое изменение статуса ----------------
+    // ---------------- оплата: через statusService ----------------
 
     @ParameterizedTest
     @MethodSource("allStatuses")
-    @DisplayName("markOrderPaymentAsPaid: любой статус -> PAID (без statusService)")
+    @DisplayName("markOrderPaymentAsPaid: любой статус -> PAID через statusService")
     void markPaymentPaid_setsPaid(OrderStatus initial) {
         Order order = order(initial);
         when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        stubTransitionTo(order, OrderStatus.PAID);
 
         service.markOrderPaymentAsPaid(ORDER_ID);
 
         assertThat(order.getState()).isEqualTo(OrderStatus.PAID);
+        verify(statusService).transitionTo(order, OrderStatus.PAID);
         verify(orderRepository).save(order);
-        verifyNoInteractions(statusService);
     }
 
     @ParameterizedTest
     @MethodSource("allStatuses")
-    @DisplayName("markOrderPaymentAsFailed: любой статус -> NEW (без statusService; фиксируем как есть)")
+    @DisplayName("markOrderPaymentAsFailed: любой статус -> NEW через statusService")
     void markPaymentFailed_setsNew(OrderStatus initial) {
         Order order = order(initial);
         when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        stubTransitionTo(order, OrderStatus.NEW);
 
         service.markOrderPaymentAsFailed(ORDER_ID);
 
         assertThat(order.getState()).isEqualTo(OrderStatus.NEW);
+        verify(statusService).transitionTo(order, OrderStatus.NEW);
         verify(orderRepository).save(order);
-        verifyNoInteractions(statusService);
     }
 
     // ---------------- заказ не найден ----------------
