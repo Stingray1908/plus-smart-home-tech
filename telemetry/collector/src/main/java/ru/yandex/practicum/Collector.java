@@ -6,7 +6,6 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import ru.yandex.practicum.config.KafkaProperties;
 
-//@ConfigurationPropertiesScan
 @SpringBootApplication
 @EnableConfigurationProperties(KafkaProperties.class)
 public class Collector {
