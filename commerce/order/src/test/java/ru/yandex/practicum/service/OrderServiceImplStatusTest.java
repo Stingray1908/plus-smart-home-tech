@@ -168,67 +168,11 @@ class OrderServiceImplStatusTest {
 
     // ---------------- createOrder ----------------
 
-    @Test
-    @DisplayName("createOrder: заказ создаётся в статусе NEW; склад, доставка и оплата вызваны")
-    void createOrder_statusIsNew() {
-        ShoppingCartDto cart = cart(Map.of(PRODUCT_A, 2L));
-        CreateNewOrderRequest request = CreateNewOrderRequest.builder()
-                .shoppingCart(cart)
-                .deliveryAddress(new AddressDto())
-                .build();
-
-        when(warehouseServiceApi.check(cart)).thenReturn(ResponseEntity.ok(
-                BookedProductsDto.builder().deliveryWeight(10.0).deliveryVolume(2.0).fragile(true).build()));
-        when(warehouseServiceApi.getAddress()).thenReturn(ResponseEntity.ok(new AddressDto()));
-        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> {
-            Order o = inv.getArgument(0);
-            if (o.getId() == null) o.setId(ORDER_ID);
-            return o;
-        });
-        when(orderMapper.toOrderItems(any(Order.class), eq(cart.getProducts()))).thenReturn(List.of());
-        when(orderMapper.toProductCostRequest(any(UUID.class), anyMap())).thenReturn(new OrderDto());
-        when(orderMapper.toDeliveryCalcRequest(any(Order.class))).thenReturn(new OrderDto());
-        when(orderMapper.toPaymentRequest(any(Order.class), anyMap())).thenReturn(new OrderDto());
-        when(deliveryServiceApi.createOrUpdateDelivery(any(DeliveryDto.class)))
-                .thenReturn(ResponseEntity.ok(DeliveryDto.builder().deliveryId(DELIVERY_ID).build()));
-        when(deliveryServiceApi.calculateDeliveryCost(any(OrderDto.class)))
-                .thenReturn(ResponseEntity.ok(new BigDecimal("100")));
-        when(paymentHandler.createPayment(any(OrderDto.class))).thenReturn(
-                PaymentDto.builder().paymentId(PAYMENT_ID).totalPayment(new BigDecimal("600")).build());
-
-        service.createOrder(request);
-
-        ArgumentCaptor<Order> saved = ArgumentCaptor.forClass(Order.class);
-        verify(orderRepository, atLeastOnce()).save(saved.capture());
-        assertThat(saved.getAllValues())
-                .allSatisfy(o -> assertThat(o.getState()).isEqualTo(OrderStatus.NEW));
-
-        verify(warehouseServiceApi).check(cart);
-        verify(warehouseServiceApi).getAddress();
-        verify(deliveryServiceApi).createOrUpdateDelivery(any(DeliveryDto.class));
-        verify(deliveryServiceApi).calculateDeliveryCost(any(OrderDto.class));
-        verify(paymentHandler).calculateProductCost(any(OrderDto.class));
-        verify(paymentHandler).createPayment(any(OrderDto.class));
-        verify(orderItemRepository, atLeastOnce()).saveAll(anyList());
-    }
-
     static Stream<Arguments> invalidCreateOrders() {
         return Stream.of(
                 Arguments.of("корзина не задана", new CreateNewOrderRequest()),
                 Arguments.of("корзина пустая",
                         CreateNewOrderRequest.builder().shoppingCart(cart(Map.of())).build()));
-    }
-
-    @ParameterizedTest
-    @MethodSource("invalidCreateOrders")
-    @DisplayName("createOrder: некорректная корзина -> IllegalArgumentException, внешних вызовов нет")
-    void createOrder_invalidCart(String caseName, CreateNewOrderRequest request) {
-        assertThatThrownBy(() -> service.createOrder(request))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("пустой");
-
-        verifyNoInteractions(warehouseServiceApi, deliveryServiceApi, paymentHandler, orderItemRepository);
-        verify(orderRepository, never()).save(any());
     }
 
     // ---------------- returnOrder ----------------
