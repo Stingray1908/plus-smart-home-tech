@@ -12,12 +12,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.yandex.practicum.api.CartServiceApi;
 import ru.yandex.practicum.api.DeliveryServiceApi;
-import ru.yandex.practicum.api.PaymentServiceApi;
 import ru.yandex.practicum.api.WarehouseServiceApi;
 import ru.yandex.practicum.dto.*;
 import ru.yandex.practicum.entity.Order;
 import ru.yandex.practicum.entity.OrderItem;
 import ru.yandex.practicum.exception.*;
+import ru.yandex.practicum.mapper.OrderMapper;
 import ru.yandex.practicum.repository.OrderItemRepository;
 import ru.yandex.practicum.repository.OrderRepository;
 
@@ -34,9 +34,10 @@ public class OrderService {
     private final OrderItemRepository orderItemRepository;
     private final WarehouseServiceApi warehouseServiceApi;
     private final CartServiceApi cartServiceApi;
-    private final PaymentServiceApi paymentServiceApi;
     private final DeliveryServiceApi deliveryServiceApi;
     private final OrderStatusService statusService;
+    private final PaymentHandler paymentHandler;
+    private final OrderMapper orderMapper;
 
     /**
      * Оплата заказа: только если статус ASSEMBLED и все цены рассчитаны.
@@ -44,19 +45,20 @@ public class OrderService {
     @Transactional
     public OrderDto payOrder(UUID orderId) {
         Order order = findOrderOrFail(orderId);
-
         validateOrderForPayment(order);
 
         log.info("Начинаем процесс оплаты для заказа {} (статус ASSEMBLED)", orderId);
 
-        Map<UUID, Long> productsMap = buildProductsMap(orderId);
+        Map<UUID, Long> productsMap = orderMapper.toProductsMap(orderItemRepository.findByOrderId(orderId));
+        OrderDto requestDto = orderMapper.toPaymentRequest(order, productsMap);
 
-        OrderDto requestDto = buildOrderDtoForPayment(order, productsMap);
+        PaymentDto paymentDto = paymentHandler.createPayment(requestDto);
 
-        ResponseEntity<PaymentDto> paymentResponse = paymentServiceApi.createPayment(requestDto);
-        handlePaymentResponse(paymentResponse, order);
+        order.setPaymentId(paymentDto.getPaymentId());
+        order.setState(OrderStatus.ON_PAYMENT);
+        // save будет вызван в конце транзакции
 
-        return toDto(order, buildOrderItemsList(orderId));
+        return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
     }
 
     /**
@@ -81,8 +83,7 @@ public class OrderService {
         boolean fragile = booked.isFragile();
 
         // 2. Получаем адрес склада
-        AddressDto warehouseAddress = warehouseServiceApi.getAddress()
-                .getBody();
+        AddressDto warehouseAddress = warehouseServiceApi.getAddress().getBody();
 
         // 3. Адрес доставки
         AddressDto deliveryAddress = request.getDeliveryAddress();
@@ -104,7 +105,7 @@ public class OrderService {
         order = orderRepository.save(order);
 
         // 5. Создаём позиции заказа
-        List<OrderItem> items = buildOrderItems(order, cart.getProducts());
+        List<OrderItem> items = orderMapper.toOrderItems(order, cart.getProducts());
         orderItemRepository.saveAll(items);
 
         BigDecimal productPriceValue = calculateProductPrice(order, items);
@@ -135,43 +136,20 @@ public class OrderService {
 
         // 7. Расчёт стоимости доставки
         BigDecimal deliveryPriceValue = calculateDeliveryCost(order);
-
         order.setDeliveryPrice(deliveryPriceValue);
         orderRepository.save(order);
 
         // 8. Запуск процесса оплаты
-        Map<UUID, Long> productsMap = cart.getProducts();
-        OrderDto orderDtoForPayment = OrderDto.builder()
-                .orderId(order.getId())
-                .shoppingCartId(order.getShoppingCartId())
-                .products(productsMap)
-                .deliveryWeight(order.getDeliveryWeight())
-                .deliveryVolume(order.getDeliveryVolume())
-                .fragile(order.getFragile())
-                .deliveryPrice(deliveryPriceValue)
-                .build();
-
-        var paymentResponseForOrder = paymentServiceApi.createPayment(orderDtoForPayment);
-        if (!paymentResponseForOrder.getStatusCode().is2xxSuccessful() || paymentResponseForOrder.getBody() == null) {
-            throw new IllegalStateException("Не удалось запустить процесс оплаты: платёж не создан");
-        }
-        PaymentDto paymentDto = paymentResponseForOrder.getBody();
-        if (paymentDto.getPaymentId() == null) {
-            throw new IllegalStateException("Платёж создан, но не вернул paymentId");
-        }
+        OrderDto orderDtoForPayment = orderMapper.toPaymentRequest(order, cart.getProducts());
+        PaymentDto paymentDto = paymentHandler.createPayment(orderDtoForPayment);
 
         order.setPaymentId(paymentDto.getPaymentId());
-
-        BigDecimal finalTotalPrice = (paymentDto.getTotalPayment() != null)
+        order.setTotalPrice(paymentDto.getTotalPayment() != null
                 ? paymentDto.getTotalPayment()
-                : BigDecimal.ZERO;
-        order.setTotalPrice(finalTotalPrice);
-
+                : BigDecimal.ZERO);
         orderRepository.save(order);
 
-        Order finalOrder = order;
-        return toDto(order, items.stream()
-                .collect(Collectors.groupingBy(i -> finalOrder.getId())));
+        return orderMapper.toDto(order, items);
     }
 
     /**
@@ -192,11 +170,10 @@ public class OrderService {
 
         List<UUID> orderIds = orderPage.getContent().stream().map(Order::getId).toList();
         List<OrderItem> allItems = orderItemRepository.findByOrderIdIn(orderIds);
-        Map<UUID, List<OrderItem>> itemsByOrder = allItems.stream()
-                .collect(Collectors.groupingBy(item -> item.getOrder().getId()));
+        Map<UUID, List<OrderItem>> itemsByOrder = orderMapper.groupByOrder(allItems);
 
         return orderPage.getContent().stream()
-                .map(order -> toDto(order, itemsByOrder))
+                .map(order -> orderMapper.toDto(order, itemsByOrder))
                 .toList();
     }
 
@@ -244,8 +221,8 @@ public class OrderService {
             }
 
             item.setQuantity(item.getQuantity() - returnQty);
-            newProductPrice = newProductPrice.
-                    add(item.getPriceAtMoment()
+            newProductPrice = newProductPrice
+                    .add(item.getPriceAtMoment()
                             .multiply(new BigDecimal(item.getQuantity())));
 
             if (currentState != OrderStatus.ASSEMBLY_FAILED) {
@@ -276,8 +253,7 @@ public class OrderService {
         orderRepository.save(order);
         orderItemRepository.saveAll(items);
 
-        return toDto(order, items.stream()
-                .collect(Collectors.groupingBy(i -> order.getId())));
+        return orderMapper.toDto(order, items);
     }
 
     /**
@@ -293,12 +269,7 @@ public class OrderService {
             throw new IllegalArgumentException("Недостаточно данных для расчёта доставки (вес/объём)");
         }
 
-        OrderDto requestDto = OrderDto.builder()
-                .orderId(order.getId())
-                .deliveryWeight(order.getDeliveryWeight())
-                .deliveryVolume(order.getDeliveryVolume())
-                .fragile(order.getFragile())
-                .build();
+        OrderDto requestDto = orderMapper.toDeliveryCalcRequest(order);
 
         log.info("Вызов сервиса доставки для заказа {}", orderId);
         ResponseEntity<BigDecimal> response;
@@ -321,7 +292,7 @@ public class OrderService {
         order.setDeliveryPrice(deliveryPrice);
         orderRepository.save(order);
 
-        return toDto(order, buildOrderItemsList(orderId));
+        return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
     }
 
     /**
@@ -338,38 +309,16 @@ public class OrderService {
         }
 
         List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
-        Map<UUID, Long> productsMap = items.stream()
-                .filter(i -> i.getQuantity() > 0)
-                .collect(Collectors.toMap(
-                        OrderItem::getProductId,
-                        OrderItem::getQuantity
-                ));
+        Map<UUID, Long> productsMap = orderMapper.toProductsMap(items);
 
-        OrderDto requestDto = OrderDto.builder()
-                .orderId(order.getId())
-                .shoppingCartId(order.getShoppingCartId())
-                .products(productsMap)
-                .deliveryWeight(order.getDeliveryWeight())
-                .deliveryVolume(order.getDeliveryVolume())
-                .fragile(order.getFragile())
-                .deliveryPrice(order.getDeliveryPrice())
-                .build();
+        OrderDto requestDto = orderMapper.toTotalCostRequest(order, productsMap);
 
-        ResponseEntity<BigDecimal> response = paymentServiceApi.calculateTotalCost(requestDto);
-        if (!response.getStatusCode().is2xxSuccessful()) {
-            throw new IllegalStateException("Сервис оплаты не смог рассчитать сумму");
-        }
-
-        BigDecimal totalAmount = response.getBody();
-        if (totalAmount == null) {
-            throw new IllegalArgumentException("Пустой ответ от сервиса оплаты");
-        }
+        BigDecimal totalAmount = paymentHandler.calculateTotalCost(requestDto);
 
         order.setTotalPrice(totalAmount);
         orderRepository.save(order);
 
-        return toDto(order, items.stream()
-                .collect(Collectors.groupingBy(i -> order.getId())));
+        return orderMapper.toDto(order, items);
     }
 
     @Transactional
@@ -378,9 +327,7 @@ public class OrderService {
                 .orElseThrow(() -> new IllegalArgumentException("Заказ не найден: " + orderId));
 
         if (!order.getState().equals(OrderStatus.NEW)) {
-            throw new IllegalStateException(
-                    "Нельзя собирать заказ со статусом: " + order.getState()
-            );
+            throw new IllegalStateException("Нельзя собирать заказ со статусом: " + order.getState());
         }
 
         List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
@@ -388,12 +335,7 @@ public class OrderService {
             throw new IllegalStateException("В заказе нет товаров");
         }
 
-        Map<UUID, Long> productsMap = items.stream()
-                .collect(Collectors.toMap(
-                        OrderItem::getProductId,
-                        OrderItem::getQuantity
-                ));
-
+        Map<UUID, Long> productsMap = orderMapper.toProductsMap(items);
         AssemblyProductsForOrderRequest request = new AssemblyProductsForOrderRequest(orderId, productsMap);
 
         ResponseEntity<BookedProductsDto> response = warehouseServiceApi.assembleOrder(request);
@@ -412,10 +354,7 @@ public class OrderService {
         log.info("Заказ {} собран: вес={}, объём={}, хрупкий={}",
                 order.getId(), order.getDeliveryWeight(), order.getDeliveryVolume(), order.getFragile());
 
-        Map<UUID, List<OrderItem>> itemsByOrder = items.stream()
-                .collect(Collectors.groupingBy(i -> order.getId()));
-
-        return toDto(order, itemsByOrder);
+        return orderMapper.toDto(order, items);
     }
 
     @Transactional
@@ -433,27 +372,20 @@ public class OrderService {
             order.setState(OrderStatus.ASSEMBLY_FAILED);
             orderRepository.save(order);
             log.info("Заказ {} переведён в ASSEMBLY_FAILED (статус был NEW, брони не было)", orderId);
-            return toDto(order, Map.of());
+            return orderMapper.toDto(order, List.of());
         }
 
         List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
 
         if (!items.isEmpty()) {
-            Map<UUID, Long> productsToReturn = items.stream()
-                    .collect(Collectors.toMap(
-                            OrderItem::getProductId,
-                            OrderItem::getQuantity,
-                            (existing, replacement) -> existing
-                    ));
+            Map<UUID, Long> productsToReturn = orderMapper.toProductsMap(items);
 
             try {
                 warehouseServiceApi.returnProducts(productsToReturn);
                 log.info("Остатки товаров для заказа {} возвращены на склад", orderId);
             } catch (Exception e) {
                 log.error("Не удалось вернуть товары на склад для заказа {}. Статус не изменён.", orderId, e);
-                throw new IllegalStateException(
-                        "Склад недоступен, невозможно откатить бронь товаров"
-                );
+                throw new IllegalStateException("Склад недоступен, невозможно откатить бронь товаров");
             }
         } else {
             log.warn("В заказе {} нет позиций, хотя статус ASSEMBLED", orderId);
@@ -466,16 +398,17 @@ public class OrderService {
         orderRepository.save(order);
         log.info("Сборка заказа {} отменена, статус: ASSEMBLY_FAILED", order.getId());
 
-        return toDto(order, items.stream()
-                .collect(Collectors.groupingBy(i -> order.getId())));
+        return orderMapper.toDto(order, items);
     }
 
     public OrderDto markDelivered(UUID orderId) {
-        return markOrderStatus(orderId, OrderStatus.DELIVERED, "Заказ {} доставлен, статус установлен: DELIVERED");
+        return markOrderStatus(orderId, OrderStatus.DELIVERED,
+                "Заказ {} доставлен, статус установлен: DELIVERED");
     }
 
     public OrderDto markDeliveryFailed(UUID orderId) {
-        return markOrderStatus(orderId, OrderStatus.DELIVERY_FAILED, "Доставка заказа {} завершилась ошибкой, статус установлен: DELIVERY_FAILED");
+        return markOrderStatus(orderId, OrderStatus.DELIVERY_FAILED,
+                "Доставка заказа {} завершилась ошибкой, статус установлен: DELIVERY_FAILED");
     }
 
     @Transactional
@@ -487,7 +420,7 @@ public class OrderService {
         orderRepository.save(order);
         log.info("Заказ {} помечен как оплаченный, статус: {}", orderId, order.getState());
 
-        return buildOrderDto(order);
+        return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
     }
 
     @Transactional
@@ -495,12 +428,11 @@ public class OrderService {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new NoOrderFoundException("Заказ не найден для обновления статуса", 404));
 
-        // В твоём коде ты ставишь NEW — оставь так, если это по ТЗ
         order.setState(OrderStatus.NEW);
         orderRepository.save(order);
         log.info("Заказ {} помечен как ошибка оплаты, статус: {}", orderId, order.getState());
 
-        return buildOrderDto(order);
+        return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
     }
 
     @Transactional
@@ -508,24 +440,20 @@ public class OrderService {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new NoOrderFoundException("Заказ не найден: " + orderId, 404));
 
-        // Проверка и смена статуса через машину состояний
         statusService.transitionTo(orderId, OrderStatus.COMPLETED);
 
         List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
-        Map<UUID, List<OrderItem>> itemsByOrder = items.stream()
-                .collect(Collectors.groupingBy(i -> i.getOrder().getId()));
+        Map<UUID, List<OrderItem>> itemsByOrder = orderMapper.groupByOrder(items);
 
         log.info("Заказ {} помечен как завершённый (COMPLETED)", orderId);
 
-        return toDto(order, itemsByOrder);
+        return orderMapper.toDto(order, itemsByOrder);
     }
 
+    // ------------------------------------------------------------------
+    // Вспомогательные методы
+    // ------------------------------------------------------------------
 
-// ------------------------------------------------------------------
-// Вспомогательные методы (вынесены для чистоты кода)
-// ------------------------------------------------------------------
-
-    @Transactional
     private OrderDto markOrderStatus(UUID orderId, OrderStatus targetStatus, String actionLog) {
         if (orderId == null) {
             throw new IllegalArgumentException("orderId обязателен");
@@ -537,35 +465,11 @@ public class OrderService {
         statusService.transitionTo(orderId, targetStatus);
 
         List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
-        Map<UUID, List<OrderItem>> itemsByOrder = items.stream()
-                .collect(Collectors.groupingBy(i -> i.getOrder().getId()));
+        Map<UUID, List<OrderItem>> itemsByOrder = orderMapper.groupByOrder(items);
 
         log.info(actionLog, orderId);
-        return toDto(order, itemsByOrder);
+        return orderMapper.toDto(order, itemsByOrder);
     }
-
-    private OrderDto buildOrderDto(Order order) {
-        List<OrderItem> items = orderItemRepository.findByOrderId(order.getId());
-        Map<UUID, Long> productsMap = items.stream()
-                .filter(i -> i.getQuantity() > 0)
-                .collect(Collectors.toMap(OrderItem::getProductId, OrderItem::getQuantity));
-
-        return OrderDto.builder()
-                .orderId(order.getId())
-                .shoppingCartId(order.getShoppingCartId())
-                .products(productsMap)
-                .paymentId(order.getPaymentId())
-                .deliveryId(order.getDeliveryId())
-                .state(order.getState())
-                .deliveryWeight(order.getDeliveryWeight())
-                .deliveryVolume(order.getDeliveryVolume())
-                .fragile(order.getFragile())
-                .totalPrice(order.getTotalPrice())
-                .deliveryPrice(order.getDeliveryPrice())
-                .productPrice(order.getProductPrice())
-                .build();
-    }
-
 
     private Order findOrderOrFail(UUID orderId) {
         return orderRepository.findById(orderId)
@@ -601,56 +505,13 @@ public class OrderService {
         return cart;
     }
 
-    private Map<UUID, Long> buildProductsMap(UUID orderId) {
-        return orderItemRepository.findByOrderId(orderId).stream()
-                .filter(i -> i.getQuantity() > 0)
-                .collect(Collectors.toMap(OrderItem::getProductId, OrderItem::getQuantity));
-    }
-
-    private List<OrderItem> buildOrderItems(Order order, Map<UUID, Long> products) {
-        return products.entrySet().stream()
-                .map(entry -> OrderItem.builder()
-                        .order(order)
-                        .productId(entry.getKey())
-                        .quantity(entry.getValue())
-                        .priceAtMoment(BigDecimal.ZERO) // цена будет проставлена позже
-                        .build())
-                .toList();
-    }
-
     private BigDecimal calculateProductPrice(Order order, List<OrderItem> items) {
-        Map<UUID, Long> productsMap = items.stream()
-                .filter(i -> i.getQuantity() > 0)
-                .collect(Collectors.toMap(
-                        OrderItem::getProductId,
-                        OrderItem::getQuantity
-                ));
-
-        OrderDto requestDto = OrderDto.builder()
-                .orderId(order.getId())
-                .products(productsMap)
-                .build();
-
-        ResponseEntity<BigDecimal> response = paymentServiceApi.calculateProductCost(requestDto);
-        if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
-            throw new IllegalStateException(
-                    "Не удалось рассчитать стоимость товаров: сервис вернул статус " + response.getStatusCode()
-            );
-        }
-
-        return response.getBody();
+        return paymentHandler.calculateProductCost(
+                orderMapper.toProductCostRequest(order.getId(), orderMapper.toProductsMap(items)));
     }
-
 
     private BigDecimal calculateDeliveryCost(Order order) {
-        OrderDto requestDto = OrderDto.builder()
-                .orderId(order.getId())
-                .deliveryWeight(order.getDeliveryWeight())
-                .deliveryVolume(order.getDeliveryVolume())
-                .fragile(order.getFragile())
-                .build();
-
-        var response = deliveryServiceApi.calculateDeliveryCost(requestDto);
+        var response = deliveryServiceApi.calculateDeliveryCost(orderMapper.toDeliveryCalcRequest(order));
         if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
             throw new IllegalStateException(
                     "Не удалось рассчитать стоимость доставки: сервис вернул статус " + response.getStatusCode()
@@ -658,70 +519,4 @@ public class OrderService {
         }
         return response.getBody();
     }
-
-    private OrderDto buildOrderDtoForPayment(Order order, Map<UUID, Long> productsMap) {
-        return OrderDto.builder()
-                .orderId(order.getId())
-                .shoppingCartId(order.getShoppingCartId())
-                .products(productsMap)
-                .deliveryId(order.getDeliveryId())
-                .paymentId(order.getPaymentId())
-                .state(order.getState())
-                .deliveryWeight(order.getDeliveryWeight())
-                .deliveryVolume(order.getDeliveryVolume())
-                .fragile(order.getFragile())
-                .totalPrice(order.getTotalPrice())
-                .deliveryPrice(order.getDeliveryPrice())
-                .productPrice(order.getProductPrice())
-                .build();
-    }
-
-    private void handlePaymentResponse(ResponseEntity<PaymentDto> response, Order order) {
-        if (!response.getStatusCode().is2xxSuccessful()) {
-            log.error("Сервис оплаты вернул ошибку при создании платежа: {}", response.getStatusCode());
-            throw new IllegalStateException("Не удалось создать платёж в сервисе оплаты");
-        }
-
-        PaymentDto paymentDto = response.getBody();
-        if (paymentDto == null) {
-            throw new IllegalArgumentException("Пустой ответ от сервиса оплаты");
-        }
-
-        order.setPaymentId(paymentDto.getPaymentId());
-        order.setState(OrderStatus.ON_PAYMENT);
-        // save будет вызван в конце транзакции
-    }
-
-    private Map<UUID, List<OrderItem>> buildOrderItemsList(UUID orderId) {
-        List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
-        return items.stream()
-                .collect(Collectors.groupingBy(i -> i.getOrder().getId()));
-    }
-
-    private OrderDto toDto(Order order, Map<UUID, List<OrderItem>> itemsByOrder) {
-        List<OrderItem> currentItems = itemsByOrder.getOrDefault(order.getId(), Collections.emptyList());
-
-        Map<UUID, Long> productsMap = currentItems.stream()
-                .filter(i -> i.getQuantity() > 0)
-                .collect(Collectors.toMap(
-                        OrderItem::getProductId,
-                        OrderItem::getQuantity
-                ));
-
-        return OrderDto.builder()
-                .orderId(order.getId())
-                .shoppingCartId(order.getShoppingCartId())
-                .products(productsMap)
-                .paymentId(order.getPaymentId())
-                .deliveryId(order.getDeliveryId())
-                .state(order.getState())
-                .deliveryWeight(order.getDeliveryWeight())
-                .deliveryVolume(order.getDeliveryVolume())
-                .fragile(order.getFragile())
-                .totalPrice(order.getTotalPrice())
-                .deliveryPrice(order.getDeliveryPrice())
-                .productPrice(order.getProductPrice())
-                .build();
-    }
 }
-
