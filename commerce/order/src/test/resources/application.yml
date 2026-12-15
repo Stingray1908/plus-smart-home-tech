@@ -1,0 +1,27 @@
+spring:
+  cloud:
+    config:
+      enabled: false
+      discovery:
+        enabled: false
+  datasource:
+    url: jdbc:h2:mem:test_db;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE
+    driver-class-name: org.h2.Driver
+    password: ""
+    username: sa
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: true
+
+logging:
+  level:
+    org.hibernate.SQL: DEBUG
+    ru.yandex.practicum: DEBUG
+
+server:
+  port: 0
+
+eureka:
+  client:
+    enabled: false
