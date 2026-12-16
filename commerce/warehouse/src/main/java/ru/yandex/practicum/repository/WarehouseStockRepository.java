@@ -18,6 +18,7 @@ public interface WarehouseStockRepository extends JpaRepository<WarehouseStock, 
 
     Optional<WarehouseStock> findByProductId(UUID productId);
 
+    boolean existsByProductId(UUID productId);
     @Query("SELECT s FROM WarehouseStock s WHERE s.productId IN :productIds")
     List<WarehouseStock> findAllByProductIdIn(@Param("productIds") Collection<UUID> productIds);
 
