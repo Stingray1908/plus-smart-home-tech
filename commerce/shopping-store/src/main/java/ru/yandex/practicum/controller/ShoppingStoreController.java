@@ -15,7 +15,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/shopping-store")
 @RequiredArgsConstructor
-public class ShoppingStoreController implements StoreServiceApi {
+public class ShoppingStoreController implements StoreServiceApi, ShoppingStoreControllerApi {
 
     private final ProductService productService;
 

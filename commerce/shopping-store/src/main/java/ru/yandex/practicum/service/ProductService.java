@@ -1,138 +1,97 @@
 package ru.yandex.practicum.service;
 
-import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
-import org.springframework.data.domain.Sort.Direction;
-import org.springframework.stereotype.Service;
 import ru.yandex.practicum.dto.ProductDto;
-import ru.yandex.practicum.entity.Product;
 import ru.yandex.practicum.enums.ProductCategory;
-import ru.yandex.practicum.enums.ProductState;
 import ru.yandex.practicum.enums.QuantityState;
-import ru.yandex.practicum.exception.ProductNotFoundException;
-import ru.yandex.practicum.mapper.ProductMapper;
-import ru.yandex.practicum.repository.ProductRepository;
 
 import java.util.List;
 import java.util.UUID;
 
-import static ru.yandex.practicum.mapper.ProductMapper.toDto;
+/**
+ * Контракт сервиса товаров (shopping-store).
+ * <p>
+ * Отвечает за управление каталогом товаров: создание, обновление,
+ * поиск по категории с сортировкой и пагинацией, деактивацию товара
+ * и изменение состояния его остатков на складе.
+ */
+public interface ProductService {
 
-@Service
-@RequiredArgsConstructor
-public class ProductService {
+    /**
+     * Создаёт новый товар в каталоге.
+     *
+     * @param dto данные нового товара
+     * @return сохранённый товар с присвоенным идентификатором
+     */
+    ProductDto createProduct(ProductDto dto);
 
-    private final ProductRepository productRepository;
+    /**
+     * Возвращает товар по идентификатору.
+     *
+     * @param productId идентификатор товара
+     * @return данные товара
+     * @throws ru.yandex.practicum.exception.ProductNotFoundException
+     *         если товар с таким идентификатором не найден (404)
+     */
+    ProductDto findById(UUID productId);
 
-    public ProductDto createProduct(ProductDto dto) {
-        Product entity = ProductMapper.toEntity(dto);
-        Product saved = productRepository.save(entity);
-        return toDto(saved);
-    }
+    /**
+     * Возвращает товары по списку идентификаторов.
+     * <p>
+     * Товары, отсутствующие в каталоге, в результат не попадают.
+     *
+     * @param ids список идентификаторов товаров
+     * @return список найденных товаров
+     */
+    List<ProductDto> getProductsByIds(List<UUID> ids);
 
-    public ProductDto findById(UUID productId) {
-        return toDto(findByIdOrThrowNotFound(productId));
-    }
+    /**
+     * Возвращает страницу товаров указанной категории.
+     *
+     * @param category категория товаров; разбирается методом
+     *                 {@link ProductCategory#fromString(String)}
+     * @param page     номер страницы (с нуля)
+     * @param size     размер страницы
+     * @param sort     параметр сортировки в формате
+     *                 {@code "поле,ASC"} или {@code "поле,DESC"};
+     *                 может быть пустым или отсутствовать — тогда сортировка не применяется
+     * @return страница товаров выбранной категории
+     */
+    Page<ProductDto> getProductsByCategory(String category, int page, int size, String sort);
 
-    public List<ProductDto> getProductsByIds(List<UUID> ids){
-        List<Product> products = productRepository.findProductsByIds(ids);
-        return products.stream()
-                .map(ProductMapper::toDto)
-                .toList();
-    }
+    /**
+     * Обновляет товар в каталоге.
+     * <p>
+     * Обновляются только те поля, которые переданы в DTO (не {@code null}) —
+     * частичное обновление.
+     *
+     * @param dto данные товара с обязательным {@code productId}
+     * @return обновлённый товар
+     * @throws IllegalArgumentException если {@code productId} в DTO отсутствует
+     * @throws ru.yandex.practicum.exception.ProductNotFoundException
+     *         если товар с таким идентификатором не найден (404)
+     */
+    ProductDto updateProduct(ProductDto dto);
 
-    public Page<ProductDto> getProductsByCategory(String category, int page, int size, String sort) {
-        ProductCategory parsedCategory = ProductCategory.fromString(category);
+    /**
+     * Деактивирует товар — переводит его в состояние {@code DEACTIVATE}.
+     *
+     * @param productId идентификатор товара
+     * @return всегда {@code true}; успех подтверждается отсутствием исключения
+     * @throws ru.yandex.practicum.exception.ProductNotFoundException
+     *         если товар с таким идентификатором не найден (404)
+     */
+    boolean deactivateProduct(UUID productId);
 
-        Sort sortObj = parseSort(sort); // теперь sort — это строка "productName,DESC" или null
-        Pageable pageable = PageRequest.of(page, size, sortObj);
-
-        Page<Product> productsPage = productRepository.findAllByProductCategory(parsedCategory, pageable);
-        return productsPage.map(ProductMapper::toDto);
-    }
-
-    public ProductDto updateProduct(ProductDto dto) {
-        UUID productId = dto.getProductId();
-        if (productId == null) {
-            throw new IllegalArgumentException("productId is required");
-        }
-
-        Product product = findByIdOrThrowNotFound(productId);
-        Product saved = productRepository.save(updateProduct(product, dto));
-
-        return toDto(saved);
-    }
-
-    public boolean deactivateProduct(UUID productId) {
-        Product product = findByIdOrThrowNotFound(productId);
-        product.setProductState(ProductState.DEACTIVATE);
-        productRepository.save(product);
-        return true;
-    }
-
-    public boolean setQuantityState(UUID productId, QuantityState quantityState) {
-        Product product = findByIdOrThrowNotFound(productId);
-        product.setQuantityState(quantityState);
-        productRepository.save(product);
-        return true;
-    }
-
-    private Sort parseSort(String sortParam) {
-        if (sortParam == null || sortParam.isBlank()) {
-            return Sort.unsorted();
-        }
-
-        String[] parts = sortParam.split(",", 2);
-        if (parts.length != 2) {
-            return Sort.unsorted();
-        }
-
-        String field = parts[0].trim();
-        String directionStr = parts[1].trim().toUpperCase();
-
-        Direction direction = Direction.ASC;
-        if ("DESC".equals(directionStr)) {
-            direction = Direction.DESC;
-        }
-
-        return Sort.by(new Sort.Order(direction, field));
-    }
-
-    private Product findByIdOrThrowNotFound(UUID productId) {
-        return productRepository.findById(productId)
-                .orElseThrow(() -> new ProductNotFoundException(
-                        "Product not found with id: " + productId,
-                        "Товар с таким идентификатором не найден",
-                        404,
-                        null
-                ));
-    }
-
-    private Product updateProduct(Product exist, ProductDto update) {
-        if (update.getProductName() != null) {
-            exist.setProductName(update.getProductName());
-        }
-        if (update.getDescription() != null) {
-            exist.setDescription(update.getDescription());
-        }
-        if (update.getImageSrc() != null) {
-            exist.setImageSrc(update.getImageSrc());
-        }
-        if (update.getQuantityState() != null) {
-            exist.setQuantityState(update.getQuantityState());
-        }
-        if (update.getProductState() != null) {
-            exist.setProductState(update.getProductState());
-        }
-        if (update.getProductCategory() != null) {
-            exist.setProductCategory(update.getProductCategory());
-        }
-        if (update.getPrice() != null) {
-            exist.setPrice(update.getPrice());
-        }
-        return exist;
-    }
+    /**
+     * Изменяет состояние остатков товара на складе
+     * (например, ENOUGH, FEW, ENDED).
+     *
+     * @param productId     идентификатор товара
+     * @param quantityState новое состояние остатков
+     * @return всегда {@code true}; успех подтверждается отсутствием исключения
+     * @throws ru.yandex.practicum.exception.ProductNotFoundException
+     *         если товар с таким идентификатором не найден (404)
+     */
+    boolean setQuantityState(UUID productId, QuantityState quantityState);
 }
