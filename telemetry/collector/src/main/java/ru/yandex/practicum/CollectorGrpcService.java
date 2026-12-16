@@ -28,6 +28,7 @@ public class CollectorGrpcService extends CollectorControllerGrpc.CollectorContr
 
     private final KafkaProducer<String, SpecificRecordBase> kafkaProducer;
     private final KafkaProperties kafkaProperties;
+    private final String topic = kafkaProperties.getTopic().getHubEvents();
 
     @Override
     public void collectHubEvent(HubEventProto request, StreamObserver<Empty> responseObserver) {
@@ -60,7 +61,6 @@ public class CollectorGrpcService extends CollectorControllerGrpc.CollectorContr
                     .setPayload(payloadAvro)
                     .build();
 
-            String topic = kafkaProperties.getTopic().getHubEvents();
             ProducerRecord<String, SpecificRecordBase> record =
                     new ProducerRecord<>(topic, hubId, hubEventAvro);
 
