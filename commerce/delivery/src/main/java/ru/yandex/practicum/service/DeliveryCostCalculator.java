@@ -1,7 +1,8 @@
-package ru.yandex.practicum;
+package ru.yandex.practicum.service;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import ru.yandex.practicum.Addresses;
 import ru.yandex.practicum.dto.OrderDto;
 import ru.yandex.practicum.entity.Delivery;
 

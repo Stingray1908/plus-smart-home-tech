@@ -10,7 +10,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import ru.yandex.practicum.OrderMapper;
+import ru.yandex.practicum.mapper.OrderMapper;
 import ru.yandex.practicum.api.CartServiceApi;
 import ru.yandex.practicum.api.DeliveryServiceApi;
 import ru.yandex.practicum.api.WarehouseServiceApi;
