@@ -1,6 +1,5 @@
 package ru.yandex.practicum.service;
 
-import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -14,6 +13,7 @@ import ru.yandex.practicum.exception.CartNotActiveException;
 import ru.yandex.practicum.exception.CartNotFoundException;
 import ru.yandex.practicum.exception.NoProductsInShoppingCartException;
 import ru.yandex.practicum.exception.NotAuthorizedUserException;
+import ru.yandex.practicum.mapper.ShoppingCartMapper;
 import ru.yandex.practicum.repository.CartItemRepository;
 import ru.yandex.practicum.repository.ShoppingCartRepository;
 
@@ -28,58 +28,40 @@ public class CartService {
     private final CartItemRepository cartItemRepository;
     private final ShoppingCartRepository shoppingCartRepository;
     private final WarehouseServiceApi warehouseClient;
+    private final ShoppingCartMapper cartMapper;
 
     @Transactional
     public ShoppingCartDto addToCart(String username, Map<UUID, Long> products) {
         validateUsername(username);
 
         ShoppingCart cart = getOrCreateCart(username);
-        UUID cartId = cart.getShoppingCartId();
 
-        if (!cart.isActive()) {
-            throw new CartNotActiveException(
-                    "User cart is deactivated",
-                    "Корзина пользователя " + username + " неактивна. Добавление товаров запрещено.",
-                    403
-            );
-        }
+        requireActiveCart(cart, "Добавление товаров запрещено.");
 
-        ShoppingCartDto cartForCheck = ShoppingCartDto.builder()
-                .shoppingCartId(cartId)
-                .products(products)
-                .build();
+        checkWithWarehouse(cart, products);
 
-        BookedProductsDto checkResult = warehouseClient.check(cartForCheck).getBody();
-
-        cartItemRepository.deleteByCartId(cartId);
+        cartItemRepository.deleteByCartId(cart.getShoppingCartId());
 
         List<CartItem> items = products.entrySet().stream()
-                .map(e -> CartItem.builder()
-                        .shoppingCart(cart)
-                        .productId(e.getKey())
-                        .quantity(e.getValue())
-                        .build())
-                .collect(Collectors.toList());
+                .map(e -> cartMapper.toEntity(cart, e.getKey(), e.getValue()))
+                .toList();
 
         cartItemRepository.saveAll(items);
 
-        return toDto(cart, items);
+        return cartMapper.toDto(cart, items);
     }
 
     @Transactional
     public void deactivateCart(String username) {
         validateUsername(username);
 
-        Optional<ShoppingCart> opt = shoppingCartRepository.findByUsername(username);
-        if (opt.isEmpty()) {
-            throw new CartNotFoundException(
-                    "Cart not found",
-                    "Корзины для пользователя " + username + " не найдено",
-                    404
-            );
-        }
+        ShoppingCart cart = shoppingCartRepository.findByUsername(username)
+                .orElseThrow(() -> new CartNotFoundException(
+                        "Cart not found",
+                        "Корзины для пользователя " + username + " не найдено",
+                        404
+                ));
 
-        ShoppingCart cart = opt.get();
         cart.setActive(false);
         shoppingCartRepository.save(cart);
     }
@@ -88,38 +70,18 @@ public class CartService {
     public ShoppingCartDto removeProductsFromCart(String username, List<UUID> productIds) {
         validateUsername(username);
 
-        if (productIds == null || productIds.isEmpty()) {
-            ShoppingCart cart = getOrCreateCart(username);
-            List<CartItem> items = cartItemRepository.findByCartId(cart.getShoppingCartId());
-            return toDto(cart, items);
-        }
-
         ShoppingCart cart = getOrCreateCart(username);
-        UUID cartId = cart.getShoppingCartId();
 
-        if (!cart.isActive()) {
-            throw new CartNotActiveException(
-                    "User cart is deactivated",
-                    "Корзина пользователя " + username + " неактивна. Удаление товаров запрещено.",
-                    403
-            );
+        if (productIds == null || productIds.isEmpty()) {
+            return cartMapper.toDto(cart, cartItemRepository.findByCartId(cart.getShoppingCartId()));
         }
 
-        Set<UUID> existingIds = cartItemRepository.findByCartId(cartId).stream()
-                .map(CartItem::getProductId)
-                .collect(Collectors.toSet());
+        requireActiveCart(cart, "Удаление товаров запрещено.");
 
-        if (productIds.stream().anyMatch(id -> !existingIds.contains(id))) {
-            throw new NoProductsInShoppingCartException(
-                    "Some product IDs not found in cart",
-                    "Некоторые товары не найдены в корзине",
-                    400
-            );
-        }
+        requireProductsInCart(cart.getShoppingCartId(), productIds);
 
-        cartItemRepository.deleteByCartIdAndProductIds(cartId, productIds);
-        List<CartItem> updatedItems = cartItemRepository.findByCartId(cartId);
-        return toDto(cart, updatedItems);
+        cartItemRepository.deleteByCartIdAndProductIds(cart.getShoppingCartId(), productIds);
+        return cartMapper.toDto(cart, cartItemRepository.findByCartId(cart.getShoppingCartId()));
     }
 
     @Transactional
@@ -131,50 +93,32 @@ public class CartService {
         }
 
         ShoppingCart cart = getOrCreateCart(username);
-        UUID cartId = cart.getShoppingCartId();
 
-        if (!cart.isActive()) {
-            throw new CartNotActiveException(
-                    "User cart is deactivated",
-                    "Корзина пользователя " + username + " неактивна. Изменение количества товаров запрещено.",
-                    403
-            );
-        }
+        requireActiveCart(cart, "Изменение количества товаров запрещено.");
 
-        List<CartItem> items = cartItemRepository.findByCartId(cartId);
+        List<CartItem> items = cartItemRepository.findByCartId(cart.getShoppingCartId());
+
+        requireProductsInCart(cart.getShoppingCartId(), List.of(productId));
+
         List<CartItem> matchingItems = items.stream()
                 .filter(i -> i.getProductId().equals(productId))
                 .toList();
-
-        if (matchingItems.isEmpty()) {
-            throw new NoProductsInShoppingCartException(
-                    "Product not found in cart",
-                    "Товар с ID " + productId + " не найден в корзине",
-                    400
-            );
-        }
 
         long totalQuantity = matchingItems.stream()
                 .mapToLong(CartItem::getQuantity)
                 .sum();
 
         if (totalQuantity == newQuantity) {
-            return toDto(cart, items);
+            return cartMapper.toDto(cart, items);
         }
 
         matchingItems.forEach(item -> cartItemRepository.deleteById(item.getId()));
 
         if (newQuantity > 0) {
-            CartItem newItem = CartItem.builder()
-                    .shoppingCart(cart)
-                    .productId(productId)
-                    .quantity(newQuantity)
-                    .build();
-            cartItemRepository.save(newItem);
+            cartItemRepository.save(cartMapper.toEntity(cart, productId, newQuantity));
         }
 
-        List<CartItem> updatedItems = cartItemRepository.findByCartId(cartId);
-        return toDto(cart, updatedItems);
+        return cartMapper.toDto(cart, cartItemRepository.findByCartId(cart.getShoppingCartId()));
     }
 
     @Transactional(readOnly = true)
@@ -182,10 +126,7 @@ public class CartService {
         validateUsername(username);
 
         ShoppingCart cart = getOrCreateCart(username);
-        UUID cartId = cart.getShoppingCartId();
-
-        List<CartItem> items = cartItemRepository.findByCartId(cartId);
-        return toDto(cart, items);
+        return cartMapper.toDto(cart, cartItemRepository.findByCartId(cart.getShoppingCartId()));
     }
 
     private void validateUsername(String username) {
@@ -196,6 +137,25 @@ public class CartService {
                     401
             );
         }
+    }
+
+    private void requireActiveCart(ShoppingCart cart, String actionMessage) {
+        if (!cart.isActive()) {
+            throw new CartNotActiveException(
+                    "User cart is deactivated",
+                    "Корзина пользователя " + cart.getUsername() + " неактивна. " + actionMessage,
+                    403
+            );
+        }
+    }
+
+    private BookedProductsDto checkWithWarehouse(ShoppingCart cart, Map<UUID, Long> products) {
+        ShoppingCartDto cartForCheck = ShoppingCartDto.builder()
+                .shoppingCartId(cart.getShoppingCartId())
+                .products(products)
+                .build();
+
+        return warehouseClient.check(cartForCheck).getBody();
     }
 
     private ShoppingCart getOrCreateCart(String username) {
@@ -212,17 +172,28 @@ public class CartService {
         return shoppingCartRepository.save(newCart);
     }
 
-    private ShoppingCartDto toDto(ShoppingCart cart, List<CartItem> items) {
-        Map<UUID, Long> products = items.stream()
-                .collect(Collectors.toMap(
-                        CartItem::getProductId,
-                        CartItem::getQuantity,
-                        Long::sum
-                ));
+    private void requireProductsInCart(UUID cartId, Collection<UUID> productIds) {
+        Set<UUID> existingIds = cartItemRepository.findByCartId(cartId).stream()
+                .map(CartItem::getProductId)
+                .collect(Collectors.toSet());
 
-        return ShoppingCartDto.builder()
-                .shoppingCartId(cart.getShoppingCartId())
-                .products(products)
-                .build();
+        List<UUID> missingIds = productIds.stream()
+                .filter(id -> !existingIds.contains(id))
+                .toList();
+
+        if (missingIds.isEmpty()) {
+            return;
+        }
+
+        String userMessage = missingIds.size() == 1
+                ? "Товар с ID " + missingIds.get(0) + " не найден в корзине"
+                : "Некоторые товары не найдены в корзине: " + missingIds;
+
+        throw new NoProductsInShoppingCartException(
+                "Some product IDs not found in cart",
+                userMessage,
+                400
+        );
     }
+
 }
