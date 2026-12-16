@@ -10,68 +10,72 @@ import java.util.UUID;
 /**
  * API управления заказами.
  * <p>
- * Отвечает за полный жизненный цикл заказа: создание с бронированием товаров
- * на складе и запуском оплаты, расчёт стоимостей, возврат товаров,
- * смену статусов (сборка, доставка, оплата, завершение) и получение
- * истории заказов пользователя.
- * <p>
- * Все методы, изменяющие состояние заказа, выполняются в транзакции
- * (см. аннотации на реализации).
+ * Отвечает за полный жизненный цикл заказа: создание, расчёт стоимостей,
+ * возвраты и смену статусов (сборка, доставка, оплата, завершение).
+ * Все методы, изменяющие состояние заказа, выполняются в транзакции.
+ * </p>
+ *
+ * <h3>Статусная модель и правила переходов</h3>
+ * <ul>
+ *     <li>Финальные статусы: {@code PAID}, {@code DELIVERED}, {@code COMPLETED},
+ *         {@code CANCELED} — из них нельзя перейти в промежуточные.</li>
+ *     <li>Все переходы проходят через машину состояний {@code OrderStatusService}.
+ *         Запрещённые переходы вызывают {@code IllegalStateException}.</li>
+ *     <li>Методы‑колбэки (оплата, доставка) должны быть идемпотентными: повторный вызов
+ *         при уже установленном финальном статусе не должен вызывать ошибку.</li>
+ * </ul>
+ *
+ * <h3>Расчёты и точность</h3>
+ * <ul>
+ *     <li>Финансовые расчёты используют {@code BigDecimal} со scale=2 и
+ *         округлением {@code RoundingMode.HALF_UP}.</li>
+ * </ul>
  */
 public interface OrderService {
 
     /**
      * Оплата заказа.
      * <p>
-     * Заказ можно оплатить только в статусе {@link ru.yandex.practicum.dto.OrderStatus#ASSEMBLED},
-     * при этом стоимость доставки и полная стоимость должны быть рассчитаны заранее.
-     * При успешном ответе сервиса оплаты заказ получает {@code paymentId}
-     * и переходит в статус {@code ON_PAYMENT}.
+     * Возможна только для заказа в статусе {@link ru.yandex.practicum.dto.OrderStatus#ASSEMBLED},
+     * при условии, что рассчитаны стоимость доставки и полная стоимость заказа.
+     * При успехе заказ получает {@code paymentId} и переходит в статус {@code ON_PAYMENT}.
+     * </p>
      *
      * @param orderId идентификатор заказа
-     * @return DTO заказа с заполненными {@code paymentId} и статусом {@code ON_PAYMENT}
-     * @throws ru.yandex.practicum.exception.NoOrderFoundException               если заказ не найден
-     * @throws IllegalStateException                                             если заказ не в статусе ASSEMBLED
+     * @return DTO заказа с {@code paymentId} и статусом {@code ON_PAYMENT}
+     * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
+     * @throws IllegalStateException если статус не ASSEMBLED
      * @throws ru.yandex.practicum.exception.NotEnoughInfoInOrderToCalculateException
-     *                                                                         если не рассчитана стоимость доставки или полная стоимость заказа
-     * @throws IllegalStateException                                             если сервис оплаты вернул ошибку
-     *                                                                         или не вернул {@code paymentId}
+     *         если не рассчитана стоимость доставки или полная стоимость
      */
     OrderDto payOrder(UUID orderId);
 
     /**
      * Создание нового заказа.
      * <p>
-     * Последовательность шагов:
-     * <ol>
-     *     <li>проверка, что корзина не пуста;</li>
-     *     <li>бронирование товаров на складе — из ответа берутся общий вес, объём и признак хрупкости;</li>
-     *     <li>сохранение заказа в статусе {@code NEW} и его позиций;</li>
-     *     <li>расчёт стоимости товаров через сервис оплаты;</li>
-     *     <li>создание доставки и привязка {@code deliveryId} к заказу;</li>
-     *     <li>расчёт стоимости доставки;</li>
-     *     <li>запуск оплаты: получение {@code paymentId} и итоговой суммы.</li>
-     * </ol>
+     * Оркестрирует: проверку корзины, бронирование товаров на складе, сохранение заказа,
+     * расчёт стоимости товаров, создание доставки, расчёт стоимости доставки и запуск оплаты.
      * При сбое любого шага транзакция откатывается, заказ не создаётся.
+     * Запросы к внешним сервисам не компенсируются автоматически.
+     * </p>
      *
-     * @param request запрос на создание заказа (корзина пользователя и адрес доставки)
+     * @param request запрос на создание заказа (корзина и адрес доставки)
      * @return созданный заказ в статусе {@code NEW} с рассчитанными ценами
      * @throws IllegalArgumentException если корзина пуста или не указан адрес доставки
-     * @throws IllegalStateException    если склад, сервис доставки или сервис оплаты
-     *                                 вернули некорректный ответ
+     * @throws IllegalStateException если любой из внешних сервисов вернул ошибку
      */
     OrderDto createOrder(CreateNewOrderRequest request);
 
     /**
-     * Возвращает постраничный список заказов пользователя,
-     * отсортированный по дате создания (сначала новые).
+     * Возвращает постраничный список заказов пользователя.
      * <p>
-     * Корзина пользователя запрашивается по имени через сервис корзины;
-     * если у пользователя нет корзины — возвращается пустой список.
+     * Список отсортирован по дате создания (сначала новые). Если у пользователя
+     * нет корзины или заказов — возвращается пустой список.
+     * </p>
      *
      * @param username имя пользователя; не должно быть пустым
-     * @param page     номер страницы (с нуля)
-     * @param size     размер страницы
+     * @param page номер страницы (с нуля)
+     * @param size размер страницы
      * @return список DTO заказов пользователя; пустой список, если заказов нет
      * @throws ru.yandex.practicum.exception.NotAuthorizedUserException если {@code username} пуст
      */
@@ -80,50 +84,49 @@ public interface OrderService {
     /**
      * Возврат товаров из заказа.
      * <p>
-     * Уменьшает количество товаров в позициях заказа и возвращает их на склад,
-     * если статус заказа не {@code ASSEMBLY_FAILED} (в этом случае склад не вызывается).
-     * Возвращаемое количество не может превышать количество в заказе.
-     * <p>
-     * Стоимость заказа пересчитывается с учётом остатков, а итоговая сумма —
-     * как стоимость товаров плюс доставка. При полном возврате всех позиций
-     * заказ переходит в статус {@code CANCELED}, при частичном — в {@code PRODUCT_RETURNED}.
+     * Уменьшает количество товаров в позициях заказа и возвращает их на склад
+     * (кроме случая {@code ASSEMBLY_FAILED}). При полном возврате всех позиций
+     * заказ переходит в {@code CANCELED}, при частичном — в {@code PRODUCT_RETURNED}.
+     * Стоимость заказа пересчитывается с точностью до 2 знаков.
+     * </p>
      *
      * @param request запрос на возврат: идентификатор заказа и карта {@code productId -> количество}
-     * @return обновлённый заказ с пересчитанными суммами и новым статусом
-     * @throws IllegalArgumentException если список товаров пуст, товар отсутствует в заказе
-     *                                 или возвращаемое количество больше количества в заказе
-     * @throws IllegalStateException    если статус заказа не допускает возврат
+     * @return обновлённый заказ с пересчитанными суммами и статусом
+     * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
+     * @throws IllegalArgumentException если список пуст, товар не найден в заказе
+     *                                  или запрашивается возврат большего количества, чем есть
+     * @throws IllegalStateException если статус заказа не допускает возврат
      */
     OrderDto returnOrder(ProductReturnRequest request);
 
     /**
-     * Рассчитывает стоимость доставки заказа.
+     * Расчёт стоимости доставки.
      * <p>
-     * Вызывает сервис доставки с весом, объёмом и признаком хрупкости заказа
-     * и сохраняет полученную стоимость в {@code deliveryPrice}.
+     * Вызывает сервис доставки с параметрами заказа (вес, объём, хрупкость).
+     * Результат округляется до 2 знаков и сохраняется в {@code deliveryPrice}.
+     * </p>
      *
      * @param orderId идентификатор заказа
      * @return DTO заказа с рассчитанной стоимостью доставки
      * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
-     * @throws IllegalArgumentException                         если у заказа не заполнены вес и объём
-     * @throws IllegalStateException                            если сервис доставки недоступен
-     *                                                         или вернул некорректный ответ
+     * @throws IllegalArgumentException если у заказа не заполнены вес и объём
+     * @throws IllegalStateException если сервис доставки недоступен
      */
     OrderDto calculateDelivery(UUID orderId);
 
     /**
-     * Рассчитывает итоговую стоимость заказа (товары + доставка).
+     * Расчёт итоговой стоимости заказа (товары + доставка).
      * <p>
-     * Требует, чтобы стоимость доставки была рассчитана заранее и была положительной.
-     * Результат сохраняется в {@code totalPrice}.
+     * Требует предварительно рассчитанной стоимости доставки (>0). Результат
+     * округляется до 2 знаков и сохраняется в {@code totalPrice}.
+     * </p>
      *
      * @param orderId идентификатор заказа
      * @return DTO заказа с рассчитанной итоговой стоимостью
-     * @throws ru.yandex.practicum.exception.NoOrderFoundException               если заказ не найден
+     * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
      * @throws ru.yandex.practicum.exception.NotEnoughInfoInOrderToCalculateException
-     *                                                                          если стоимость доставки не рассчитана
-     * @throws IllegalStateException                                          если сервис оплаты вернул ошибку
-     * @throws IllegalArgumentException                                     если ответ сервиса оплаты пуст
+     *         если стоимость доставки не рассчитана или ≤ 0
+     * @throws IllegalStateException если сервис оплаты вернул ошибку
      */
     OrderDto calculateTotal(UUID orderId);
 
@@ -131,87 +134,107 @@ public interface OrderService {
      * Помечает заказ как собранный.
      * <p>
      * Допустимо только для заказа в статусе {@code NEW}. Вызывает сборку на складе,
-     * обновляет физические параметры заказа (вес, объём, хрупкость) из ответа склада
-     * и переводит заказ в статус {@code ASSEMBLED}.
+     * обновляет физические параметры заказа и переводит его в {@code ASSEMBLED}.
+     * </p>
      *
      * @param orderId идентификатор заказа
      * @return DTO заказа со статусом {@code ASSEMBLED}
-     * @throws IllegalArgumentException если заказ не найден
-     * @throws IllegalStateException    если заказ не в статусе {@code NEW}, в нём нет товаров
-     *                                 или склад не вернул данные о бронировании
+     * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
+     * @throws IllegalStateException если статус не {@code NEW}, в заказе нет товаров
+     *                               или склад не вернул данные о бронировании
      */
     OrderDto markAssembled(UUID orderId);
 
     /**
-     * Отменяет сборку заказа, переводя его в статус {@code ASSEMBLY_FAILED}.
+     * Отменяет сборку заказа, переводя его в {@code ASSEMBLY_FAILED}.
      * <p>
-     * Если заказ был в статусе {@code NEW} — брони на складе не было, статус меняется сразу.
-     * Если заказ был в статусе {@code ASSEMBLED} — все товары возвращаются на склад;
-     * при недоступности склада статус не меняется, чтобы не потерять бронь.
+     * Если статус был {@code NEW} — статус меняется сразу.
+     * Если статус был {@code ASSEMBLED} — все товары возвращаются на склад.
+     * При недоступности склада статус не меняется, чтобы не потерять бронь.
      * Физические параметры заказа обнуляются (вес и объём = 0, хрупкость = false).
+     * </p>
      *
      * @param orderId идентификатор заказа
      * @return DTO заказа со статусом {@code ASSEMBLY_FAILED}
-     * @throws IllegalArgumentException если заказ не найден
-     * @throws IllegalStateException    если текущий статус не {@code NEW} и не {@code ASSEMBLED},
-     *                                 либо склад недоступен и невозможно откатить бронь
+     * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
+     * @throws IllegalStateException если текущий статус не {@code NEW} и не {@code ASSEMBLED},
+     *                               либо склад недоступен и невозможно откатить бронь
      */
     OrderDto markAssemblyFailed(UUID orderId);
 
     /**
      * Помечает заказ как доставленный (статус {@code DELIVERED}).
      * <p>
-     * Смена статуса проходит через машину состояний {@code OrderStatusService}.
+     * Callback сервиса доставки. Смена статуса проходит через машину состояний
+     * {@code OrderStatusService}. Метод должен быть идемпотентным: повторный вызов
+     * из статуса {@code DELIVERED} не должен вызывать ошибку.
+     * </p>
      *
      * @param orderId идентификатор заказа
      * @return DTO заказа со статусом {@code DELIVERED}
      * @throws IllegalArgumentException если {@code orderId} равен {@code null}
      * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
+     * @throws IllegalStateException если переход в {@code DELIVERED} запрещён текущим статусом
      */
     OrderDto markDelivered(UUID orderId);
 
     /**
      * Помечает заказ как не доставленный (статус {@code DELIVERY_FAILED}).
      * <p>
-     * Смена статуса проходит через машину состояний {@code OrderStatusService}.
+     * Callback сервиса доставки. Смена статуса проходит через машину состояний
+     * {@code OrderStatusService}. Метод должен быть идемпотентным.
+     * </p>
      *
      * @param orderId идентификатор заказа
      * @return DTO заказа со статусом {@code DELIVERY_FAILED}
      * @throws IllegalArgumentException если {@code orderId} равен {@code null}
      * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
+     * @throws IllegalStateException если переход в {@code DELIVERY_FAILED} запрещён текущим статусом
      */
     OrderDto markDeliveryFailed(UUID orderId);
 
     /**
      * Помечает заказ как оплаченный (статус {@code PAID}).
      * <p>
-     * Вызывается сервисом оплаты по callback-эндпоинту после успешного платежа.
+     * Callback сервиса оплаты по эндпоинту {@code /payment} после успешного платежа.
+     * Смена статуса проходит через машину состояний {@code OrderStatusService}.
+     * Метод должен быть идемпотентным.
+     * </p>
      *
      * @param orderId идентификатор заказа
      * @return DTO заказа со статусом {@code PAID}
      * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
+     * @throws IllegalStateException если переход в {@code PAID} запрещён текущим статусом
      */
     OrderDto markOrderPaymentAsPaid(UUID orderId);
 
     /**
      * Помечает заказ как неоплаченный: возвращает его в статус {@code NEW}.
      * <p>
-     * Вызывается сервисом оплаты по callback-эндпоинту при неуспешном платеже.
+     * Callback сервиса оплаты по эндпоинту {@code /payment/failed} при неуспешном платеже.
+     * Заказ остаётся доступен для повторной оплаты. Смена статуса проходит
+     * через машину состояний {@code OrderStatusService}. Метод должен быть идемпотентным.
+     * </p>
      *
      * @param orderId идентификатор заказа
      * @return DTO заказа со статусом {@code NEW}
      * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
+     * @throws IllegalStateException если переход в {@code NEW} запрещён текущим статусом
      */
     OrderDto markOrderPaymentAsFailed(UUID orderId);
 
     /**
      * Завершает заказ (статус {@code COMPLETED}).
      * <p>
-     * Смена статуса проходит через машину состояний {@code OrderStatusService}.
+     * Финальная точка жизненного цикла. Смена статуса проходит через машину
+     * состояний {@code OrderStatusService}. Метод должен быть идемпотентным.
+     * </p>
      *
      * @param orderId идентификатор заказа
      * @return DTO заказа со статусом {@code COMPLETED}
+     * @throws IllegalArgumentException если {@code orderId} равен {@code null}
      * @throws ru.yandex.practicum.exception.NoOrderFoundException если заказ не найден
+     * @throws IllegalStateException если переход в {@code COMPLETED} запрещён текущим статусом
      */
     OrderDto markCompleted(UUID orderId);
 }
