@@ -15,7 +15,7 @@ if "%BRANCH%"=="1-collector-json" (
     set TEST_SCRIPT=%SCRIPTS_PATH%\2-collector-grpc-tests.bat
 ) else if "%BRANCH%"=="3-aggregator" (
     set TEST_SCRIPT=%SCRIPTS_PATH%\3-aggregator-tests.bat
-) else if "%BRANCH%"=="7-spring-cloud-microservices" (
+) else if "%BRANCH%"=="main" (
     set TEST_SCRIPT=%SCRIPTS_PATH%\4-analyzer-tests.bat
 ) else (
     echo ❌ Неизвестная ветка: "%BRANCH%"
@@ -23,7 +23,7 @@ if "%BRANCH%"=="1-collector-json" (
     echo   - 1-collector-json
     echo   - 2-collector-grpc
     echo   - 3-aggregator
-    echo   - 4-analyzer
+    echo   - main
     exit /b 1
 )
 
