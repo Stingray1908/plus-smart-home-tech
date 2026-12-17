@@ -22,8 +22,8 @@ kafka:
     batch-size: 16384
   consumer:
     auto-offset-reset: "earliest"
-    max-poll-interval-ms: 300000
-    session-timeout-ms: 45000
+    max-poll-interval-ms: 3000
+    session-timeout-ms: 4500
     enable-auto-commit: false
   topics:
     sensorEvents: "telemetry.sensors.v1"

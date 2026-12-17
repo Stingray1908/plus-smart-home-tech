@@ -15,7 +15,7 @@ if "%BRANCH%"=="1-collector-json" (
     set TEST_SCRIPT=%SCRIPTS_PATH%\2-collector-grpc-tests.bat
 ) else if "%BRANCH%"=="3-aggregator" (
     set TEST_SCRIPT=%SCRIPTS_PATH%\3-aggregator-tests.bat
-) else if "%BRANCH%"=="4-analyzer" (
+) else if "%BRANCH%"=="7-spring-cloud-microservices" (
     set TEST_SCRIPT=%SCRIPTS_PATH%\4-analyzer-tests.bat
 ) else (
     echo ❌ Неизвестная ветка: "%BRANCH%"

@@ -29,7 +29,7 @@ case "$BRANCH" in
     echo "  - 1-collector-json"
     echo "  - 2-collector-grpc"
     echo "  - 3-aggregator"
-    echo "  - 4-analyzer"
+    echo "  - 7-spring-cloud-microservices"
     exit 1
     ;;
 esac
