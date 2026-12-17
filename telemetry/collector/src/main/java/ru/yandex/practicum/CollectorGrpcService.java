@@ -61,6 +61,7 @@ public class CollectorGrpcService extends CollectorControllerGrpc.CollectorContr
                     .build();
 
             String topic = kafkaProperties.getTopic().getHubEvents();
+
             ProducerRecord<String, SpecificRecordBase> record =
                     new ProducerRecord<>(topic, hubId, hubEventAvro);
 

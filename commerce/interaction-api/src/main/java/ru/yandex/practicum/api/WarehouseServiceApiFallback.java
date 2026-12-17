@@ -17,11 +17,6 @@ public class WarehouseServiceApiFallback implements WarehouseServiceApi {
     }
 
     @Override
-    public ResponseEntity<Void> addQuantity(@RequestBody AddProductToWarehouseRequest request) {
-        return ResponseEntity.status(503).build();
-    }
-
-    @Override
     public ResponseEntity<AddressDto> getAddress() {
         return null;
     }

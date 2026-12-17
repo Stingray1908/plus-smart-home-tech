@@ -1,0 +1,340 @@
+package ru.yandex.practicum.service;
+
+import feign.FeignException;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import ru.yandex.practicum.mapper.OrderMapper;
+import ru.yandex.practicum.api.CartServiceApi;
+import ru.yandex.practicum.api.DeliveryServiceApi;
+import ru.yandex.practicum.api.WarehouseServiceApi;
+import ru.yandex.practicum.dto.*;
+import ru.yandex.practicum.entity.Order;
+import ru.yandex.practicum.entity.OrderItem;
+import ru.yandex.practicum.exception.NoOrderFoundException;
+import ru.yandex.practicum.exception.NotAuthorizedUserException;
+import ru.yandex.practicum.exception.NotEnoughInfoInOrderToCalculateException;
+import ru.yandex.practicum.repository.OrderItemRepository;
+import ru.yandex.practicum.repository.OrderRepository;
+
+import java.math.BigDecimal;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class OrderServiceImpl implements OrderService {
+
+    private final OrderRepository orderRepository;
+    private final OrderItemRepository orderItemRepository;
+    private final WarehouseServiceApi warehouseServiceApi;
+    private final CartServiceApi cartServiceApi;
+    private final DeliveryServiceApi deliveryServiceApi;
+    private final OrderStatusService statusService;
+    private final OrderReturnService orderReturnService;
+    private final PaymentHandler paymentHandler;
+    private final OrderCreator orderCreator;
+    private final OrderMapper orderMapper;
+
+    /**
+     * Оплата заказа: только если статус ASSEMBLED и все цены рассчитаны.
+     */
+    @Transactional
+    public OrderDto payOrder(UUID orderId) {
+        Order order = findOrderOrFail(orderId);
+        validateOrderForPayment(order);
+
+        log.info("Начинаем процесс оплаты для заказа {} (статус ASSEMBLED)", orderId);
+
+        Map<UUID, Long> productsMap = orderMapper.toProductsMap(orderItemRepository.findByOrderId(orderId));
+        OrderDto requestDto = orderMapper.toPaymentRequest(order, productsMap);
+
+        PaymentDto paymentDto = paymentHandler.createPayment(requestDto);
+
+        order.setPaymentId(paymentDto.getPaymentId());
+        statusService.transitionTo(order, OrderStatus.ON_PAYMENT);
+        // сохранение произойдёт в конце транзакции
+
+        return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
+    }
+
+    /**
+     * Создание заказа — делегируем оркестрации в OrderCreator.
+     */
+    @Override
+    public OrderDto createOrder(CreateNewOrderRequest request) {
+        return orderCreator.create(request);
+    }
+
+    /**
+     * Получение заказов пользователя.
+     */
+    public List<OrderDto> getOrdersByUsername(String username, int page, int size) {
+        if (username == null || username.isBlank()) {
+            throw new NotAuthorizedUserException("Username must not be empty", "Имя пользователя не должно быть пустым", 401);
+        }
+
+        var cartResponse = cartServiceApi.getShoppingCart(username);
+        ShoppingCartDto cart = cartResponse.getBody();
+        if (cart == null || cart.getShoppingCartId() == null) return Collections.emptyList();
+
+        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
+        Page<Order> orderPage = orderRepository.findByShoppingCartId(cart.getShoppingCartId(), pageable);
+        if (orderPage.isEmpty()) return Collections.emptyList();
+
+        List<UUID> orderIds = orderPage.getContent().stream().map(Order::getId).toList();
+        List<OrderItem> allItems = orderItemRepository.findByOrderIdIn(orderIds);
+        Map<UUID, List<OrderItem>> itemsByOrder = orderMapper.groupByOrder(allItems);
+
+        return orderPage.getContent().stream()
+                .map(order -> orderMapper.toDto(order, itemsByOrder))
+                .toList();
+    }
+
+    /**
+     * Возврат товара — делегируем в OrderReturnService.
+     */
+    @Override
+    @Transactional
+    public OrderDto returnOrder(ProductReturnRequest request) {
+        return orderReturnService.process(request);
+    }
+
+    /**
+     * Расчёт доставки.
+     */
+    @Transactional
+    public OrderDto calculateDelivery(UUID orderId) {
+        log.debug("Начало расчёта доставки для заказа: {}", orderId);
+
+        Order order = findOrderOrFail(orderId);
+
+        if (order.getDeliveryWeight() == null && order.getDeliveryVolume() == null) {
+            throw new IllegalArgumentException("Недостаточно данных для расчёта доставки (вес/объём)");
+        }
+
+        OrderDto requestDto = orderMapper.toDeliveryCalcRequest(order);
+
+        log.info("Вызов сервиса доставки для заказа {}", orderId);
+        ResponseEntity<BigDecimal> response;
+        try {
+            response = deliveryServiceApi.calculateDeliveryCost(requestDto);
+        } catch (FeignException e) {
+            log.error("Сервис доставки недоступен. Заказ: {}. Ошибка: {}", orderId, e.getMessage());
+            throw new IllegalStateException("Сервис доставки (delivery) временно недоступен");
+        }
+
+        if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+            throw new IllegalStateException(
+                    "Не удалось рассчитать доставку: сервис вернул статус " + response.getStatusCode()
+            );
+        }
+
+        BigDecimal deliveryPrice = response.getBody();
+        log.info("Стоимость доставки для заказа {}: {}", orderId, deliveryPrice);
+
+        order.setDeliveryPrice(deliveryPrice);
+        orderRepository.save(order);
+
+        return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
+    }
+
+    /**
+     * Расчёт итоговой стоимости.
+     */
+    @Transactional
+    public OrderDto calculateTotal(UUID orderId) {
+        Order order = findOrderOrFail(orderId);
+
+        if (order.getDeliveryPrice() == null || order.getDeliveryPrice().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new NotEnoughInfoInOrderToCalculateException(
+                    "Сначала рассчитайте доставку через /api/v1/order/calculate/delivery", 400
+            );
+        }
+
+        List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
+        Map<UUID, Long> productsMap = orderMapper.toProductsMap(items);
+
+        OrderDto requestDto = orderMapper.toTotalCostRequest(order, productsMap);
+
+        BigDecimal totalAmount = paymentHandler.calculateTotalCost(requestDto);
+
+        order.setTotalPrice(totalAmount);
+        orderRepository.save(order);
+
+        return orderMapper.toDto(order, items);
+    }
+
+    @Transactional
+    public OrderDto markAssembled(UUID orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("Заказ не найден: " + orderId));
+
+        if (!order.getState().equals(OrderStatus.NEW)) {
+            throw new IllegalStateException("Нельзя собирать заказ со статусом: " + order.getState());
+        }
+
+        List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
+        if (items.isEmpty()) {
+            throw new IllegalStateException("В заказе нет товаров");
+        }
+
+        Map<UUID, Long> productsMap = orderMapper.toProductsMap(items);
+        AssemblyProductsForOrderRequest request = new AssemblyProductsForOrderRequest(orderId, productsMap);
+
+        ResponseEntity<BookedProductsDto> response = warehouseServiceApi.assembleOrder(request);
+        BookedProductsDto booked = response.getBody();
+        if (booked == null) {
+            throw new IllegalStateException("Склад не вернул данные о бронировании");
+        }
+
+        order.setDeliveryWeight(booked.getDeliveryWeight());
+        order.setDeliveryVolume(booked.getDeliveryVolume());
+        order.setFragile(booked.isFragile());
+
+        statusService.transitionTo(order, OrderStatus.ASSEMBLED);
+
+        log.info("Заказ {} собран: вес={}, объём={}, хрупкий={}",
+                order.getId(), order.getDeliveryWeight(), order.getDeliveryVolume(), order.getFragile());
+
+        return orderMapper.toDto(order, items);
+    }
+
+    @Transactional
+    public OrderDto markAssemblyFailed(UUID orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("Заказ не найден: " + orderId));
+
+        if (!order.getState().equals(OrderStatus.NEW) && !order.getState().equals(OrderStatus.ASSEMBLED)) {
+            throw new IllegalStateException(
+                    "Недопустимый статус для отмены сборки: текущий статус = " + order.getState()
+            );
+        }
+
+        if (order.getState().equals(OrderStatus.NEW)) {
+            statusService.transitionTo(order, OrderStatus.ASSEMBLY_FAILED);
+            log.info("Заказ {} переведён в ASSEMBLY_FAILED (статус был NEW, брони не было)", orderId);
+            return orderMapper.toDto(order, List.of());
+        }
+
+        List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
+
+        if (!items.isEmpty()) {
+            Map<UUID, Long> productsToReturn = orderMapper.toProductsMap(items);
+
+            try {
+                warehouseServiceApi.returnProducts(productsToReturn);
+                log.info("Остатки товаров для заказа {} возвращены на склад", orderId);
+            } catch (Exception e) {
+                log.error("Не удалось вернуть товары на склад для заказа {}. Статус не изменён.", orderId, e);
+                throw new IllegalStateException("Склад недоступен, невозможно откатить бронь товаров");
+            }
+        } else {
+            log.warn("В заказе {} нет позиций, хотя статус ASSEMBLED", orderId);
+        }
+
+        order.setDeliveryWeight(0.0);
+        order.setDeliveryVolume(0.0);
+        order.setFragile(false);
+        statusService.transitionTo(order, OrderStatus.ASSEMBLY_FAILED);
+        log.info("Сборка заказа {} отменена, статус: ASSEMBLY_FAILED", order.getId());
+
+        return orderMapper.toDto(order, items);
+    }
+
+    public OrderDto markDelivered(UUID orderId) {
+        return markOrderStatus(orderId, OrderStatus.DELIVERED,
+                "Заказ {} доставлен, статус установлен: DELIVERED");
+    }
+
+    public OrderDto markDeliveryFailed(UUID orderId) {
+        return markOrderStatus(orderId, OrderStatus.DELIVERY_FAILED,
+                "Доставка заказа {} завершилась ошибкой, статус установлен: DELIVERY_FAILED");
+    }
+
+    @Transactional
+    public OrderDto markOrderPaymentAsPaid(UUID orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new NoOrderFoundException("Заказ не найден для обновления статуса", 404));
+
+        statusService.transitionTo(order, OrderStatus.PAID);
+        log.info("Заказ {} помечен как оплаченный, статус: {}", orderId, order.getState());
+
+        return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
+    }
+
+    @Transactional
+    public OrderDto markOrderPaymentAsFailed(UUID orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new NoOrderFoundException("Заказ не найден для обновления статуса", 404));
+
+        statusService.transitionTo(order, OrderStatus.NEW);
+        log.info("Заказ {} помечен как ошибка оплаты, статус: {}", orderId, order.getState());
+
+        return orderMapper.toDto(order, orderItemRepository.findByOrderId(orderId));
+    }
+
+    @Transactional
+    public OrderDto markCompleted(UUID orderId) {
+        return markOrderStatus(orderId, OrderStatus.COMPLETED,
+                "Заказ {} помечен как завершённый (COMPLETED)");
+    }
+
+    // ------------------------------------------------------------------
+    // Вспомогательные методы
+    // ------------------------------------------------------------------
+
+    private OrderDto markOrderStatus(UUID orderId, OrderStatus targetStatus, String actionLog) {
+        if (orderId == null) {
+            throw new IllegalArgumentException("orderId обязателен");
+        }
+
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new NoOrderFoundException("Заказ не найден: " + orderId, 404));
+
+        statusService.transitionTo(order, targetStatus);
+
+        List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
+        Map<UUID, List<OrderItem>> itemsByOrder = orderMapper.groupByOrder(items);
+
+        log.info(actionLog, orderId);
+        return orderMapper.toDto(order, itemsByOrder);
+    }
+
+    private Order findOrderOrFail(UUID orderId) {
+        return orderRepository.findById(orderId)
+                .orElseThrow(() -> {
+                    log.warn("Заказ не найден: orderId={}", orderId);
+                    throw new NoOrderFoundException("Заказ не найден: " + orderId, 404);
+                });
+    }
+
+    private void validateOrderForPayment(Order order) {
+        if (order.getState() != OrderStatus.ASSEMBLED) {
+            log.warn("Нельзя оплатить заказ {}: статус={}, ожидается ASSEMBLED", order.getId(), order.getState());
+            throw new IllegalStateException(
+                    "Оплата возможна только для заказа со статусом ASSEMBLED. Текущий статус: " + order.getState()
+            );
+        }
+        if (order.getDeliveryPrice() == null || order.getDeliveryPrice().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new NotEnoughInfoInOrderToCalculateException(
+                    "Сначала рассчитайте доставку через /api/v1/order/calculate/delivery", 400
+            );
+        }
+        if (order.getTotalPrice() == null || order.getTotalPrice().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new NotEnoughInfoInOrderToCalculateException(
+                    "Сначала рассчитайте полную стоимость через /api/v1/order/calculate/total", 400
+            );
+        }
+    }
+
+}

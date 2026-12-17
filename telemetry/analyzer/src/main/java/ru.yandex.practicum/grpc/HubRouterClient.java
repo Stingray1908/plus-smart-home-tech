@@ -1,6 +1,7 @@
 package ru.yandex.practicum.grpc;
 
 import io.grpc.StatusRuntimeException;
+import lombok.extern.slf4j.Slf4j;
 import net.devh.boot.grpc.client.inject.GrpcClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,10 +11,9 @@ import ru.yandex.practicum.grpc.telemetry.event.DeviceActionRequest;
 import ru.yandex.practicum.grpc.telemetry.hubrouter.HubRouterControllerGrpc;
 
 import java.time.Instant;
-
+@Slf4j
 @Service
 public class HubRouterClient {
-    private static final Logger log = LoggerFactory.getLogger(HubRouterClient.class);
 
     private final HubRouterControllerGrpc.HubRouterControllerBlockingStub stub;
 

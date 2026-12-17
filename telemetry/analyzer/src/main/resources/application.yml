@@ -23,8 +23,6 @@ logging:
     root: INFO
 
 grpc:
-  # server:
-    # port: 59092
   client:
     hub-router:
       address: 'static://localhost:59090'

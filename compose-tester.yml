@@ -1,0 +1,305 @@
+services:
+  kafka:
+    image: confluentinc/confluent-local:7.4.3
+    hostname: kafka
+    container_name: kafka
+    ports:
+      - "9092:9092" # for client connections
+      - "9101:9101" # JMX
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092'
+      KAFKA_JMX_PORT: 9101
+      KAFKA_JMX_HOSTNAME: localhost
+      KAFKA_PROCESS_ROLES: 'broker,controller'
+      KAFKA_CONTROLLER_QUORUM_VOTERS: '1@kafka:29093'
+      KAFKA_LISTENERS: 'PLAINTEXT://kafka:29092,CONTROLLER://kafka:29093,PLAINTEXT_HOST://0.0.0.0:9092'
+      CLUSTER_ID: 'K0EA9p0yEe6MkAAAAkKsEg'
+
+  kafka-init-topics:
+    image: confluentinc/confluent-local:7.4.3
+    container_name: kafka-init-topics
+    depends_on:
+      - kafka
+    command: "bash -c \
+                'kafka-topics --create --topic telemetry.sensors.v1 \
+                             --partitions 1 --replication-factor 1 --if-not-exists \
+                             --bootstrap-server kafka:29092 && \
+                kafka-topics --create --topic telemetry.snapshots.v1 \
+                             --partitions 1 --replication-factor 1 --if-not-exists \
+                             --bootstrap-server kafka:29092 && \
+                kafka-topics --create --topic telemetry.hubs.v1 \
+                             --partitions 1 --replication-factor 1 --if-not-exists \
+                             --bootstrap-server kafka:29092'"
+    init: true
+
+  pg:
+    image: postgres:15-alpine
+    container_name: pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: password
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./docker/init:/docker-entrypoint-initdb.d
+      - pg-data:/var/lib/postgresql/data
+    depends_on:
+      config-server:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U dbuser -d delivery_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 8
+      start_period: 40s
+
+  discovery-server:
+    build: ./infra/discovery-server
+    image: discovery-server:1.0.0
+    container_name: discovery
+    restart: unless-stopped
+    ports:
+      - "8761:8761"
+    depends_on:
+      kafka-init-topics:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8761/actuator/health | grep -q UP || exit 1"]
+      start_period: 50s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+  config-server:
+    build: ./infra/config-server
+    image: config-server:1.0.0
+    container_name: config-server
+    restart: unless-stopped
+    depends_on:
+      discovery-server:
+        condition: service_healthy
+    ports:
+      - "8888:8888"
+    environment:
+      - SERVER_PORT=8888
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - EUREKA_INSTANCE_PREFER_IP_ADDRESS=false
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
+      - EUREKA_INSTANCE_HOSTNAME=localhost
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8888/actuator/health | grep -q UP || exit 1"]
+      start_period: 50s
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  gateway:
+    build: ./infra/api-gateway
+    image: gateway:1.0.0
+    container_name: gateway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      discovery-server:
+        condition: service_healthy
+      config-server:
+        condition: service_healthy
+      pg:
+        condition: service_healthy
+    environment:
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - SPRING_CLOUD_CONFIG_URI=http://config-server:8888/
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1"]
+      start_period: 90s
+      interval: 20s
+      retries: 5
+      timeout: 20s
+
+  aggregator:
+    build: ./telemetry/aggregator
+    image: aggregator:1.0.0
+    container_name: aggregator
+    environment:
+      - SERVER_PORT=8080
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - SPRING_CLOUD_CONFIG_URI=http://config-server:8888/
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
+    depends_on:
+      config-server:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1"]
+      start_period: 50s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+
+
+  collector:
+    build: ./telemetry/collector
+    image: collector:1.0.0
+    container_name: collector
+    ports:
+      - "59091:59091"
+    environment:
+      - SERVER_PORT=8080
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - SPRING_CLOUD_CONFIG_URI=http://config-server:8888/
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
+    depends_on:
+      config-server:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1" ]
+      start_period: 50s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+  delivery:
+    build: ./commerce/delivery
+    image: delivery:1.0.0
+    container_name: delivery
+    environment:
+      - SERVER_PORT=8080
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://pg:5432/delivery_db
+      - SPRING_CLOUD_CONFIG_URI=http://config-server:8888/
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
+    depends_on:
+      config-server:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1" ]
+      start_period: 50s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+  order:
+    build: ./commerce/order
+    image: order:1.0.0
+    container_name: order
+    environment:
+      - SERVER_PORT=8080
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://pg:5432/order_db
+      - SPRING_CLOUD_CONFIG_URI=http://config-server:8888/
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
+    depends_on:
+      config-server:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1" ]
+      start_period: 50s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+  payment:
+    build: ./commerce/payment
+    image: payment:1.0.0
+    container_name: payment
+    environment:
+      - SERVER_PORT=8080
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://pg:5432/payment_db
+      - SPRING_CLOUD_CONFIG_URI=http://config-server:8888/
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
+    depends_on:
+      config-server:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1" ]
+      start_period: 50s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+  shopping-cart:
+    build: ./commerce/shopping-cart
+    image: shopping-cart:1.0.0
+    container_name: shopping-cart
+    environment:
+      - SERVER_PORT=8080
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://pg:5432/cart_db
+      - SPRING_CLOUD_CONFIG_URI=http://config-server:8888/
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
+    depends_on:
+      config-server:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1" ]
+      start_period: 50s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+  shopping-store:
+    build: ./commerce/shopping-store
+    image: shopping-store:1.0.0
+    container_name: shopping-store
+    environment:
+      - SERVER_PORT=8080
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://pg:5432/shop_db
+      - SPRING_CLOUD_CONFIG_URI=http://config-server:8888/
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
+    depends_on:
+      config-server:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1" ]
+      start_period: 50s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+  warehouse:
+    build: ./commerce/warehouse
+    image: warehouse:1.0.0
+    container_name: warehouse
+    environment:
+      - SERVER_PORT=8080
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://discovery-server:8761/eureka
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://pg:5432/warehouse_db
+      - SPRING_CLOUD_CONFIG_URI=http://config-server:8888/
+      - SPRING_CLOUD_CONFIG_DISCOVERY_ENABLED=false
+    depends_on:
+      config-server:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/actuator/health | grep -q UP || exit 1" ]
+      start_period: 50s
+      interval: 5s
+      retries: 5
+      timeout: 5s
+
+volumes:
+  pg-data:
+

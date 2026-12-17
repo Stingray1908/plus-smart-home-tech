@@ -9,8 +9,8 @@ kafka:
     group-id: smart-home-aggregator-group
     auto-offset-reset: earliest
     enable-auto-commit: false
-    max-poll-interval-ms: 300000
-    session-timeout-ms: 10000
+    max-poll-interval-ms: 3000
+    session-timeout-ms: 1000
     fetch-min-bytes: 1
     fetch-max-wait-ms: 500
 
