@@ -18,21 +18,21 @@ public class WarehouseServiceApiFallback implements WarehouseServiceApi {
 
     @Override
     public ResponseEntity<AddressDto> getAddress() {
-        return null;
+        return ResponseEntity.status(503).build();
     }
 
     @Override
     public ResponseEntity<BookedProductsDto> assembleOrder(AssemblyProductsForOrderRequest request) {
-        return null;
+        return ResponseEntity.status(503).build();
     }
 
     @Override
     public ResponseEntity<Void> markOrderShipped(ShippedToDeliveryRequest request) {
-        return null;
+        return ResponseEntity.status(503).build();
     }
 
     @Override
     public ResponseEntity<Void> returnProducts(Map<UUID, Long> products) {
-        return null;
+        return ResponseEntity.status(503).build();
     }
 }
